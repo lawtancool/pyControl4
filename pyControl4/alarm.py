@@ -4,7 +4,7 @@ devices.
 
 from __future__ import annotations
 
-from pyControl4 import C4Entity
+from pyControl4 import C4Entity, parse_c4_bool
 from pyControl4.director import C4Director
 
 
@@ -41,9 +41,7 @@ class C4SecurityPanel(C4Entity):
         alarm_state = await self.director.get_item_variable_value(
             self.item_id, "ALARM_STATE"
         )
-        if alarm_state is None:
-            return None
-        return bool(alarm_state)
+        return parse_c4_bool(alarm_state)
 
     async def get_display_text(self) -> str | None:
         """Returns the display text of the security panel."""
@@ -182,7 +180,9 @@ class C4SecurityPanel(C4Entity):
             return []
 
         capabilities = data[0].get("capabilities", {})
-        arm_types_str = capabilities.get("arm_types", "")
+        arm_types_str = capabilities.get("arm_types") or capabilities.get(
+            "arm_states", ""
+        )
         if not arm_types_str:
             return []
         return [t.strip() for t in arm_types_str.split(",") if t.strip()]
@@ -235,6 +235,4 @@ class C4ContactSensor:
         contact_state = await self.director.get_item_variable_value(
             self.item_id, "ContactState"
         )
-        if contact_state is None:
-            return None
-        return bool(contact_state)
+        return parse_c4_bool(contact_state)

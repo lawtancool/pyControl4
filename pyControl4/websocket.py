@@ -25,6 +25,7 @@ class _C4DirectorNamespace(socketio.AsyncClientNamespace):  # type: ignore[misc]
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.url: str = kwargs.pop("url")
         self.token: str = kwargs.pop("token")
+        self.token_getter: Callable[[], str] | None = kwargs.pop("token_getter", None)
         self.callback: Callable[..., Any] = kwargs.pop("callback")
         self.session: aiohttp.ClientSession | None = kwargs.pop("session")
         self.connect_callback: Callable[..., Any] | None = kwargs.pop(
@@ -40,8 +41,6 @@ class _C4DirectorNamespace(socketio.AsyncClientNamespace):  # type: ignore[misc]
 
     async def on_connect(self) -> None:
         _LOGGER.debug("Control4 Director socket.io connection established!")
-        if self.connect_callback is not None:
-            await self.connect_callback()
 
     async def on_disconnect(self) -> None:
         self.connected = False
@@ -61,16 +60,17 @@ class _C4DirectorNamespace(socketio.AsyncClientNamespace):  # type: ignore[misc]
             await self.on_clientId(*args)
         elif event == self.subscription_id:
             msg = args[0]
-            if "status" in msg:
+            if isinstance(msg, dict) and "status" in msg:
                 _LOGGER.debug(f'Status message received from Director: {msg["status"]}')
                 await self.emit(_STATUS_ACK_MESSAGE)
             else:
-                await self.callback(args[0])
+                await self.callback(msg)
 
     async def on_clientId(self, client_id: str) -> None:
         await self.emit(_PROBE_MESSAGE)
         if not self.connected and not self.subscription_id:
             _LOGGER.debug("Fetching subscriptionID from Control4")
+            token = self.token_getter() if self.token_getter is not None else self.token
             session = self.session or aiohttp.ClientSession(
                 connector=aiohttp.TCPConnector(ssl=False)
             )
@@ -78,10 +78,11 @@ class _C4DirectorNamespace(socketio.AsyncClientNamespace):  # type: ignore[misc]
                 async with asyncio.timeout(10):
                     async with session.get(
                         self.url + self.uri,
-                        params={"JWT": self.token, "SubscriptionClient": client_id},
+                        params={"JWT": token, "SubscriptionClient": client_id},
                     ) as resp:
-                        check_response_for_error(await resp.text())
-                        data = await resp.json()
+                        text = await resp.text()
+                        check_response_for_error(text, status=resp.status)
+                        data = await resp.json(content_type=None)
                         subscription_id = data.get("subscriptionId")
                         if subscription_id is None:
                             raise ValueError(
@@ -90,6 +91,8 @@ class _C4DirectorNamespace(socketio.AsyncClientNamespace):  # type: ignore[misc]
                         self.connected = True
                         self.subscription_id = subscription_id
                         await self.emit("startSubscription", self.subscription_id)
+                        if self.connect_callback is not None:
+                            await self.connect_callback()
             finally:
                 if self.session is None:
                     await session.close()
@@ -137,6 +140,7 @@ class C4Websocket:
 
         self._item_callbacks: dict[int, list[Callable[..., Any]]] = dict()
         self._sio: socketio.AsyncClient | None = None
+        self._director_bearer_token: str = ""
 
     @property
     def item_callbacks(self) -> MappingProxyType[int, list[Callable[..., Any]]]:
@@ -205,7 +209,9 @@ class C4Websocket:
         """
         # Disconnect previous sio object
         await self.sio_disconnect()
+        self._director_bearer_token = director_bearer_token
 
+        http_session: aiohttp.ClientSession | None = None
         if self.session is not None:
             # Create a new session using the caller's connector so engineio
             # can safely close it in _reset() without affecting the caller's
@@ -221,6 +227,7 @@ class C4Websocket:
         self._sio.register_namespace(
             _C4DirectorNamespace(
                 token=director_bearer_token,
+                token_getter=lambda: self._director_bearer_token,
                 url=self.base_url,
                 callback=self._callback,
                 session=self.session,
@@ -228,19 +235,39 @@ class C4Websocket:
                 disconnect_callback=self.disconnect_callback,
             )
         )
-        await self._sio.connect(
-            self.wss_url,
-            transports=["websocket"],
-            headers={"JWT": director_bearer_token},
-        )
+        try:
+            await self._sio.connect(
+                self.wss_url,
+                transports=["websocket"],
+                headers={"JWT": director_bearer_token},
+            )
+        except Exception:
+            if http_session is not None and not http_session.closed:
+                await http_session.close()
+            self._sio = None
+            raise
 
     async def sio_disconnect(self) -> None:
         """Disconnects the WebSockets connection, if it has been created."""
-        if isinstance(self._sio, socketio.AsyncClient):
-            await self._sio.disconnect()
+        sio = self._sio
+        self._sio = None
+        if isinstance(sio, socketio.AsyncClient):
+            # Prevent engineio/socketio from spawning background reconnect loops
+            # after an explicit disconnect.
+            sio.reconnection = False
+            reconnect_task = getattr(sio, "_reconnect_task", None)
+            if reconnect_task is not None and not reconnect_task.done():
+                reconnect_task.cancel()
+                try:
+                    await reconnect_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
+            await sio.disconnect()
 
     async def _callback(self, message: Any) -> None:
-        if "status" in message:
+        if isinstance(message, dict) and "status" in message:
             _LOGGER.debug(f'Subscription {message["status"]}')
             return
         if isinstance(message, list):
@@ -264,10 +291,6 @@ class C4Websocket:
 
         for callback in callbacks[:]:
             try:
-                if isinstance(message, list):
-                    for m in message:
-                        await callback(device_id, m)
-                else:
-                    await callback(device_id, message)
+                await callback(device_id, message)
             except Exception as exc:
                 _LOGGER.warning(f"Captured exception during callback: {str(exc)}")

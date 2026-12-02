@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pyControl4 import C4Entity
+from pyControl4 import C4Entity, parse_c4_bool
 
 
 class C4Light(C4Entity):
@@ -20,9 +20,7 @@ class C4Light(C4Entity):
         False=off).
         """
         value = await self.director.get_item_variable_value(self.item_id, "LIGHT_STATE")
-        if value is None:
-            return None
-        return bool(value)
+        return parse_c4_bool(value)
 
     async def set_level(self, level: int) -> None:
         """Sets the light level of a dimmer or turns on/off a switch.
