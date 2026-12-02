@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pyControl4 import C4Entity
+from pyControl4 import C4Entity, parse_c4_bool
 
 
 class C4Fan(C4Entity):
@@ -18,9 +18,7 @@ class C4Fan(C4Entity):
             bool: True if the fan is on, False otherwise.
         """
         value = await self.director.get_item_variable_value(self.item_id, "IS_ON")
-        if value is None:
-            return None
-        return bool(value)
+        return parse_c4_bool(value)
 
     async def get_speed(self) -> int | None:
         """
