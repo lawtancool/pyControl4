@@ -210,16 +210,25 @@ getting details about items on the Director.</p>
         response. If that field is the string ``&#34;Undefined&#34;``, this method
         returns ``None``.
 
-        If several variable names are given, only the value of the first
-        variable in the Director&#39;s response is returned.
+        Passing a list, tuple or set of variable names is deprecated, because
+        only the value of the first variable in the Director&#39;s response is
+        returned. Pass a single name, or use `get_item_variable_values` to get
+        several values.
 
         Parameters:
             `item_id` - The Control4 item ID.
 
-            `var_name` - The Control4 variable name or names.
+            `var_name` - The Control4 variable name.
         &#34;&#34;&#34;
 
         if isinstance(var_name, (tuple, list, set)):
+            warnings.warn(
+                &#34;Passing a list, tuple or set to get_item_variable_value is &#34;
+                &#34;deprecated because only one value is returned; pass a single &#34;
+                &#34;name, or use get_item_variable_values to get several values.&#34;,
+                DeprecationWarning,
+                stacklevel=2,
+            )
             var_name = &#34;,&#34;.join(var_name)
 
         data = await self.send_get_request(
@@ -239,6 +248,43 @@ getting details about items on the Director.</p>
         if value == &#34;Undefined&#34;:
             return None
         return value
+
+    async def get_item_variable_values(
+        self, item_id: int, var_names: str | list[str] | tuple[str, ...] | set[str]
+    ) -&gt; dict[str, Any]:
+        &#34;&#34;&#34;Returns a dictionary of variable names to values for the
+        specified item, such as:
+
+            {&#34;LIGHT_LEVEL&#34;: 75, &#34;LIGHT_STATE&#34;: 1}
+
+        If a value is the string ``&#34;Undefined&#34;``, it is returned as ``None``.
+        Variables that are missing from the Director&#39;s response are left out,
+        so the dictionary is empty if the item has none of them.
+
+        Parameters:
+            `item_id` - The Control4 item ID.
+
+            `var_names` - The Control4 variable name or names.
+        &#34;&#34;&#34;
+        if isinstance(var_names, (tuple, list, set)):
+            var_names = &#34;,&#34;.join(var_names)
+
+        data = await self.send_get_request(
+            f&#34;/api/v1/items/{item_id}/variables?varnames={var_names}&#34;
+        )
+        variables: list[dict[str, Any]] = json.loads(data)
+        if not isinstance(variables, list):
+            raise ValueError(
+                f&#34;Invalid response format from Director for variables {var_names}: &#34;
+                f&#34;{data}&#34;
+            )
+        return {
+            variable[&#34;varName&#34;]: (
+                None if variable.get(&#34;value&#34;) == &#34;Undefined&#34; else variable.get(&#34;value&#34;)
+            )
+            for variable in variables
+            if &#34;varName&#34; in variable
+        }
 
     async def get_all_item_variable_value(
         self, var_name: str | list[str] | tuple[str, ...] | set[str]
@@ -620,16 +666,25 @@ outlet_wireless_dimmer, voice-scene</p></div>
     response. If that field is the string ``&#34;Undefined&#34;``, this method
     returns ``None``.
 
-    If several variable names are given, only the value of the first
-    variable in the Director&#39;s response is returned.
+    Passing a list, tuple or set of variable names is deprecated, because
+    only the value of the first variable in the Director&#39;s response is
+    returned. Pass a single name, or use `get_item_variable_values` to get
+    several values.
 
     Parameters:
         `item_id` - The Control4 item ID.
 
-        `var_name` - The Control4 variable name or names.
+        `var_name` - The Control4 variable name.
     &#34;&#34;&#34;
 
     if isinstance(var_name, (tuple, list, set)):
+        warnings.warn(
+            &#34;Passing a list, tuple or set to get_item_variable_value is &#34;
+            &#34;deprecated because only one value is returned; pass a single &#34;
+            &#34;name, or use get_item_variable_values to get several values.&#34;,
+            DeprecationWarning,
+            stacklevel=2,
+        )
         var_name = &#34;,&#34;.join(var_name)
 
     data = await self.send_get_request(
@@ -655,12 +710,71 @@ specified item.</p>
 <p>The returned value is the JSON <code>"value"</code> field from the Director
 response. If that field is the string <code>"Undefined"</code>, this method
 returns <code>None</code>.</p>
-<p>If several variable names are given, only the value of the first
-variable in the Director's response is returned.</p>
+<p>Passing a list, tuple or set of variable names is deprecated, because
+only the value of the first variable in the Director's response is
+returned. Pass a single name, or use <code>get_item_variable_values</code> to get
+several values.</p>
 <p>Parameters
 -----=
 <code>item_id</code> - The Control4 item ID.</p>
-<p><code>var_name</code> - The Control4 variable name or names.</p></div>
+<p><code>var_name</code> - The Control4 variable name.</p></div>
+</dd>
+<dt id="pyControl4.director.C4Director.get_item_variable_values"><code class="name flex">
+<span>async def <span class="ident">get_item_variable_values</span></span>(<span>self, item_id: int, var_names: str | list[str] | tuple[str, ...] | set[str]) ‑> dict[str, typing.Any]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">async def get_item_variable_values(
+    self, item_id: int, var_names: str | list[str] | tuple[str, ...] | set[str]
+) -&gt; dict[str, Any]:
+    &#34;&#34;&#34;Returns a dictionary of variable names to values for the
+    specified item, such as:
+
+        {&#34;LIGHT_LEVEL&#34;: 75, &#34;LIGHT_STATE&#34;: 1}
+
+    If a value is the string ``&#34;Undefined&#34;``, it is returned as ``None``.
+    Variables that are missing from the Director&#39;s response are left out,
+    so the dictionary is empty if the item has none of them.
+
+    Parameters:
+        `item_id` - The Control4 item ID.
+
+        `var_names` - The Control4 variable name or names.
+    &#34;&#34;&#34;
+    if isinstance(var_names, (tuple, list, set)):
+        var_names = &#34;,&#34;.join(var_names)
+
+    data = await self.send_get_request(
+        f&#34;/api/v1/items/{item_id}/variables?varnames={var_names}&#34;
+    )
+    variables: list[dict[str, Any]] = json.loads(data)
+    if not isinstance(variables, list):
+        raise ValueError(
+            f&#34;Invalid response format from Director for variables {var_names}: &#34;
+            f&#34;{data}&#34;
+        )
+    return {
+        variable[&#34;varName&#34;]: (
+            None if variable.get(&#34;value&#34;) == &#34;Undefined&#34; else variable.get(&#34;value&#34;)
+        )
+        for variable in variables
+        if &#34;varName&#34; in variable
+    }</code></pre>
+</details>
+<div class="desc"><p>Returns a dictionary of variable names to values for the
+specified item, such as:</p>
+<pre><code>{"LIGHT_LEVEL": 75, "LIGHT_STATE": 1}
+</code></pre>
+<p>If a value is the string <code>"Undefined"</code>, it is returned as <code>None</code>.
+Variables that are missing from the Director's response are left out,
+so the dictionary is empty if the item has none of them.</p>
+<p>Parameters
+-----=
+<code>item_id</code> - The Control4 item ID.</p>
+<p><code>var_names</code> - The Control4 variable name or names.</p></div>
 </dd>
 <dt id="pyControl4.director.C4Director.get_item_variables"><code class="name flex">
 <span>async def <span class="ident">get_item_variables</span></span>(<span>self, item_id: int) ‑> list[dict[str, typing.Any]]</span>
@@ -967,6 +1081,7 @@ address of the Director.</p>
 <li><code><a title="pyControl4.director.C4Director.get_item_network" href="#pyControl4.director.C4Director.get_item_network">get_item_network</a></code></li>
 <li><code><a title="pyControl4.director.C4Director.get_item_setup" href="#pyControl4.director.C4Director.get_item_setup">get_item_setup</a></code></li>
 <li><code><a title="pyControl4.director.C4Director.get_item_variable_value" href="#pyControl4.director.C4Director.get_item_variable_value">get_item_variable_value</a></code></li>
+<li><code><a title="pyControl4.director.C4Director.get_item_variable_values" href="#pyControl4.director.C4Director.get_item_variable_values">get_item_variable_values</a></code></li>
 <li><code><a title="pyControl4.director.C4Director.get_item_variables" href="#pyControl4.director.C4Director.get_item_variables">get_item_variables</a></code></li>
 <li><code><a title="pyControl4.director.C4Director.get_ui_configuration" href="#pyControl4.director.C4Director.get_ui_configuration">get_ui_configuration</a></code></li>
 <li><code><a title="pyControl4.director.C4Director.send_get_request" href="#pyControl4.director.C4Director.send_get_request">send_get_request</a></code></li>
