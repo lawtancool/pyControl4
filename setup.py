@@ -12,7 +12,7 @@ setuptools.setup(
     long_description=long_description,
     long_description_content_type="text/markdown",
     url="https://github.com/lawtancool/pyControl4",
-    packages=setuptools.find_packages(),
+    packages=setuptools.find_packages(exclude=("tests", "tests.*")),
     package_data={"pyControl4": ["py.typed"]},
     classifiers=[
         "Programming Language :: Python :: 3",
