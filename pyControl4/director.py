@@ -167,9 +167,10 @@ class C4Director:
         response. If that field is the string ``"Undefined"``, this method
         returns ``None``.
 
-        Passing several variable names is deprecated, because only the value of
-        the first variable in the Director's response is returned. Use
-        `get_item_variable_values` instead.
+        Passing a list, tuple or set of variable names is deprecated, because
+        only the value of the first variable in the Director's response is
+        returned. Pass a single name, or use `get_item_variable_values` to get
+        several values.
 
         Parameters:
             `item_id` - The Control4 item ID.
@@ -179,9 +180,9 @@ class C4Director:
 
         if isinstance(var_name, (tuple, list, set)):
             warnings.warn(
-                "Passing multiple variable names to get_item_variable_value is "
-                "deprecated because only one value is returned; use "
-                "get_item_variable_values instead.",
+                "Passing a list, tuple or set to get_item_variable_value is "
+                "deprecated because only one value is returned; pass a single "
+                "name, or use get_item_variable_values to get several values.",
                 DeprecationWarning,
                 stacklevel=2,
             )
