@@ -10,6 +10,7 @@ from typing import Any, AsyncGenerator
 import aiohttp
 import asyncio
 import json
+import warnings
 
 from .error_handling import check_response_for_error
 
@@ -166,16 +167,24 @@ class C4Director:
         response. If that field is the string ``"Undefined"``, this method
         returns ``None``.
 
-        If several variable names are given, only the value of the first
-        variable in the Director's response is returned.
+        Passing several variable names is deprecated, because only the value of
+        the first variable in the Director's response is returned. Use
+        `get_item_variable_values` instead.
 
         Parameters:
             `item_id` - The Control4 item ID.
 
-            `var_name` - The Control4 variable name or names.
+            `var_name` - The Control4 variable name.
         """
 
         if isinstance(var_name, (tuple, list, set)):
+            warnings.warn(
+                "Passing multiple variable names to get_item_variable_value is "
+                "deprecated because only one value is returned; use "
+                "get_item_variable_values instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
             var_name = ",".join(var_name)
 
         data = await self.send_get_request(
@@ -195,6 +204,43 @@ class C4Director:
         if value == "Undefined":
             return None
         return value
+
+    async def get_item_variable_values(
+        self, item_id: int, var_names: str | list[str] | tuple[str, ...] | set[str]
+    ) -> dict[str, Any]:
+        """Returns a dictionary of variable names to values for the
+        specified item, such as:
+
+            {"LIGHT_LEVEL": 75, "LIGHT_STATE": 1}
+
+        If a value is the string ``"Undefined"``, it is returned as ``None``.
+        Variables that are missing from the Director's response are left out,
+        so the dictionary is empty if the item has none of them.
+
+        Parameters:
+            `item_id` - The Control4 item ID.
+
+            `var_names` - The Control4 variable name or names.
+        """
+        if isinstance(var_names, (tuple, list, set)):
+            var_names = ",".join(var_names)
+
+        data = await self.send_get_request(
+            f"/api/v1/items/{item_id}/variables?varnames={var_names}"
+        )
+        variables: list[dict[str, Any]] = json.loads(data)
+        if not isinstance(variables, list):
+            raise ValueError(
+                f"Invalid response format from Director for variables {var_names}: "
+                f"{data}"
+            )
+        return {
+            variable["varName"]: (
+                None if variable.get("value") == "Undefined" else variable.get("value")
+            )
+            for variable in variables
+            if "varName" in variable
+        }
 
     async def get_all_item_variable_value(
         self, var_name: str | list[str] | tuple[str, ...] | set[str]
