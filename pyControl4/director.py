@@ -72,7 +72,7 @@ class C4Director:
                     self.base_url + uri, headers=self.headers
                 ) as resp:
                     text = await resp.text()
-                    check_response_for_error(text)
+                    check_response_for_error(text, status=resp.status)
                     return text
 
     async def send_post_request(
@@ -101,8 +101,30 @@ class C4Director:
                     self.base_url + uri, headers=self.headers, json=data_dict
                 ) as resp:
                     text = await resp.text()
-                    check_response_for_error(text)
+                    check_response_for_error(text, status=resp.status)
                     return text
+
+    async def send_item_command(
+        self,
+        item_id: int,
+        command: str,
+        params: dict[str, Any] | None = None,
+        is_async: bool = True,
+    ) -> str:
+        """Sends a command to a specific Control4 item.
+
+        Parameters:
+            `item_id` - The Control4 item ID.
+            `command` - The Control4 command name.
+            `params` - Optional dictionary of command parameters.
+            `is_async` - Whether the Director should execute asynchronously.
+        """
+        return await self.send_post_request(
+            f"/api/v1/items/{item_id}/commands",
+            command,
+            params or {},
+            is_async=is_async,
+        )
 
     async def get_all_items_by_category(self, category: str) -> list[dict[str, Any]]:
         """Returns a list of items related to a particular category.
@@ -191,6 +213,30 @@ class C4Director:
         if value == "Undefined":
             return None
         return value
+
+    async def get_item_variable_values(
+        self, item_id: int, var_names: list[str] | tuple[str, ...] | set[str]
+    ) -> dict[str, Any]:
+        """Returns a dictionary mapping variable names to their values for an item.
+
+        Any variable whose value is ``"Undefined"`` is mapped to ``None``.
+        """
+        joined = ",".join(var_names)
+        data = await self.send_get_request(
+            f"/api/v1/items/{item_id}/variables?varnames={joined}"
+        )
+        json_list = json.loads(data)
+        if not isinstance(json_list, list):
+            raise ValueError(
+                f"Invalid response format from Director for variables {joined}: {data}"
+            )
+        result: dict[str, Any] = {}
+        for entry in json_list:
+            if not isinstance(entry, dict) or "varName" not in entry:
+                continue
+            val = entry.get("value")
+            result[entry["varName"]] = None if val == "Undefined" else val
+        return result
 
     async def get_all_item_variable_value(
         self, var_name: str | list[str] | tuple[str, ...] | set[str]
@@ -332,4 +378,32 @@ class C4Director:
         """
         data = await self.send_get_request("/api/v1/agents/ui_configuration")
         result: dict[str, Any] = json.loads(data)
+        return result
+
+    async def get_room_media(self, room_id: int) -> dict[str, Any]:
+        """Returns the watch/listen media configuration for a room.
+
+        Works on both OS 2.x (where ``/api/v1/agents/ui_configuration`` returns
+        404) and OS 3.x controllers.
+        """
+        data = await self.send_get_request(f"/api/v1/locations/rooms/{room_id}/media")
+        result: dict[str, Any] = json.loads(data)
+        return result
+
+    async def get_agents(self) -> list[dict[str, Any]]:
+        """Returns the list of agents configured on the Director."""
+        data = await self.send_get_request("/api/v1/agents")
+        result: list[dict[str, Any]] = json.loads(data)
+        return result
+
+    async def get_custom_buttons(self) -> list[dict[str, Any]]:
+        """Returns the custom button screens configured on the Director."""
+        data = await self.send_get_request("/api/v1/agents/custom_buttons")
+        result: list[dict[str, Any]] = json.loads(data)
+        return result
+
+    async def get_advanced_lighting_scenes(self) -> list[dict[str, Any]]:
+        """Returns the advanced lighting scenes configured on the Director."""
+        data = await self.send_get_request("/api/v1/agents/advanced_lighting")
+        result: list[dict[str, Any]] = json.loads(data)
         return result

@@ -4,7 +4,7 @@ types of devices.
 
 from __future__ import annotations
 
-from pyControl4 import C4Entity
+from pyControl4 import C4Entity, parse_c4_bool
 
 
 class C4Relay(C4Entity):
@@ -30,9 +30,7 @@ class C4Relay(C4Entity):
         value = await self.director.get_item_variable_value(
             self.item_id, "StateVerified"
         )
-        if value is None:
-            return None
-        return bool(value)
+        return parse_c4_bool(value)
 
     async def open(self) -> None:
         """Set the relay to its open state.

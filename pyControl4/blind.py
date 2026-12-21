@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pyControl4 import C4Entity
+from pyControl4 import C4Entity, parse_c4_bool
 
 
 class C4Blind(C4Entity):
@@ -23,9 +23,7 @@ class C4Blind(C4Entity):
         the direction it last moved.
         """
         value = await self.director.get_item_variable_value(self.item_id, "Closing")
-        if value is None:
-            return None
-        return bool(value)
+        return parse_c4_bool(value)
 
     async def get_fully_closed(self) -> bool | None:
         """Returns an indication of whether the blind is fully closed as a boolean
@@ -33,17 +31,13 @@ class C4Blind(C4Entity):
         value = await self.director.get_item_variable_value(
             self.item_id, "Fully Closed"
         )
-        if value is None:
-            return None
-        return bool(value)
+        return parse_c4_bool(value)
 
     async def get_fully_open(self) -> bool | None:
         """Returns an indication of whether the blind is fully open as a boolean
         (True=fully open, False=at least partially closed)."""
         value = await self.director.get_item_variable_value(self.item_id, "Fully Open")
-        if value is None:
-            return None
-        return bool(value)
+        return parse_c4_bool(value)
 
     async def get_level(self) -> int | None:
         """Returns the level (current position) of a blind as an int 0-100.
@@ -59,9 +53,7 @@ class C4Blind(C4Entity):
         False=closed). This is true even if the blind is only partially open.
         """
         value = await self.director.get_item_variable_value(self.item_id, "Open")
-        if value is None:
-            return None
-        return bool(value)
+        return parse_c4_bool(value)
 
     async def get_opening(self) -> bool | None:
         """Returns an indication of whether the blind is moving in the open direction
@@ -69,17 +61,13 @@ class C4Blind(C4Entity):
         the direction it last moved.
         """
         value = await self.director.get_item_variable_value(self.item_id, "Opening")
-        if value is None:
-            return None
-        return bool(value)
+        return parse_c4_bool(value)
 
     async def get_stopped(self) -> bool | None:
         """Returns an indication of whether the blind is stopped as a boolean
         (True=stopped, False=moving)."""
         value = await self.director.get_item_variable_value(self.item_id, "Stopped")
-        if value is None:
-            return None
-        return bool(value)
+        return parse_c4_bool(value)
 
     async def get_target_level(self) -> int | None:
         """Returns the target level (desired position) of a blind as an int 0-100.

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from pyControl4 import C4Entity
+from pyControl4 import C4Entity, parse_c4_bool
 
 
 class C4Room(C4Entity):
@@ -16,16 +16,12 @@ class C4Room(C4Entity):
     async def is_room_hidden(self) -> bool | None:
         """Returns True if the room is hidden from the end-user"""
         value = await self.director.get_item_variable_value(self.item_id, "ROOM_HIDDEN")
-        if value is None:
-            return None
-        return int(value) != 0
+        return parse_c4_bool(value)
 
     async def is_on(self) -> bool | None:
         """Returns True/False if the room is "ON" from the director's perspective"""
         value = await self.director.get_item_variable_value(self.item_id, "POWER_STATE")
-        if value is None:
-            return None
-        return int(value) != 0
+        return parse_c4_bool(value)
 
     async def set_room_off(self) -> None:
         """Turn the room "OFF" """
@@ -66,9 +62,7 @@ class C4Room(C4Entity):
     async def is_muted(self) -> bool | None:
         """Returns True if the room is muted"""
         value = await self.director.get_item_variable_value(self.item_id, "IS_MUTED")
-        if value is None:
-            return None
-        return int(value) != 0
+        return parse_c4_bool(value)
 
     async def set_mute_on(self) -> None:
         """Mute the room"""
@@ -171,3 +165,7 @@ class C4Room(C4Entity):
         )
         result: dict[str, Any] = json.loads(data)
         return result
+
+    async def get_media(self) -> dict[str, Any]:
+        """Returns watch/listen media devices configured for this room."""
+        return await self.director.get_room_media(self.item_id)
