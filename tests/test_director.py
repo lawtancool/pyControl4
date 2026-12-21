@@ -90,7 +90,9 @@ async def test_get_item_variable_value_list_var_name(director):
     response = json.dumps([{"id": 100, "varName": "A", "value": 1}])
     mock = AsyncMock(return_value=response)
     with patch.object(director, "send_get_request", new=mock):
-        await director.get_item_variable_value(100, ["A", "B"])
+        with pytest.warns(DeprecationWarning, match="get_item_variable_values") as w:
+            await director.get_item_variable_value(100, ["A", "B"])
+    assert w[0].filename == __file__
     uri = mock.call_args[0][0]
     assert "varnames=A,B" in uri
 
@@ -101,9 +103,44 @@ async def test_get_item_variable_value_tuple_var_name(director):
     response = json.dumps([{"id": 100, "varName": "X", "value": 42}])
     mock = AsyncMock(return_value=response)
     with patch.object(director, "send_get_request", new=mock):
-        await director.get_item_variable_value(100, ("X", "Y"))
+        with pytest.warns(DeprecationWarning, match="get_item_variable_values") as w:
+            await director.get_item_variable_value(100, ("X", "Y"))
+    assert w[0].filename == __file__
     uri = mock.call_args[0][0]
     assert "varnames=X,Y" in uri
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("var_names", [["A", "B", "C"], ("A", "B", "C"), "A,B,C"])
+async def test_get_item_variable_values(director, var_names):
+    """Values are keyed by name, whatever order the Director responds in, and
+    variables missing from the response are left out."""
+    response = json.dumps(
+        [
+            {"id": 100, "varName": "B", "value": "Undefined"},
+            {"id": 100, "varName": "A", "value": 0},
+        ]
+    )
+    mock = AsyncMock(return_value=response)
+    with patch.object(director, "send_get_request", new=mock):
+        result = await director.get_item_variable_values(100, var_names)
+    mock.assert_awaited_once_with("/api/v1/items/100/variables?varnames=A,B,C")
+    assert result == {"A": 0, "B": None}
+
+
+@pytest.mark.asyncio
+async def test_get_item_variable_values_empty(director):
+    """Empty list response returns an empty dictionary."""
+    with patch.object(director, "send_get_request", new=AsyncMock(return_value="[]")):
+        assert await director.get_item_variable_values(100, ["NONEXISTENT"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_get_item_variable_values_invalid_format(director):
+    """Non-list response raises ValueError."""
+    with patch.object(director, "send_get_request", new=AsyncMock(return_value="{}")):
+        with pytest.raises(ValueError):
+            await director.get_item_variable_values(100, ["TEST"])
 
 
 @pytest.mark.asyncio
