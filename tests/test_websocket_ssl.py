@@ -122,6 +122,45 @@ async def test_reconnects_if_disconnect_callback_raises(session, clients):
 
 
 @pytest.mark.asyncio
+async def test_reconnect_waits_for_disconnect_callback(session, clients):
+    """A slow disconnect callback finishes before the reconnect starts, so it
+    can't undo what the connect callback does."""
+    attempts_during_callback = []
+
+    async def callback():
+        await asyncio.sleep(0.05)
+        attempts_during_callback.append(len(clients))
+
+    ws = C4Websocket("192.0.2.1", session, disconnect_callback=callback)
+    await ws.sio_connect("test-token")
+
+    await _lose_connection(ws)
+    await asyncio.wait_for(ws._reconnect_task, 5)
+
+    assert attempts_during_callback == [1]
+    assert len(clients) == 2
+    await _close_sessions(clients)
+
+
+@pytest.mark.asyncio
+async def test_disconnect_in_disconnect_callback(session, clients):
+    """Calling sio_disconnect() in the disconnect callback prevents the
+    reconnect."""
+
+    async def callback():
+        await ws.sio_disconnect()
+
+    ws = C4Websocket("192.0.2.1", session, disconnect_callback=callback)
+    await ws.sio_connect("test-token")
+
+    await _lose_connection(ws)
+
+    assert ws._reconnect_task is None
+    assert len(clients) == 1
+    await _close_sessions(clients)
+
+
+@pytest.mark.asyncio
 async def test_disconnect_stops_reconnecting(session, clients, monkeypatch):
     """sio_disconnect() returns promptly and stops a pending reconnect."""
     ws = C4Websocket("192.0.2.1", session)

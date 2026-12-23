@@ -235,14 +235,17 @@ class C4Websocket:
         )
 
         async def on_disconnect() -> None:
-            # sio_disconnect() clears self._sio first, so this is only true if
-            # the connection was lost.
-            if self._sio is sio:
-                self._reconnect_task = asyncio.create_task(
-                    self._reconnect(director_bearer_token)
-                )
-            if self.disconnect_callback is not None:
-                await self.disconnect_callback()
+            try:
+                if self.disconnect_callback is not None:
+                    await self.disconnect_callback()
+            finally:
+                # Reconnect only once the callback is done, so that it can't
+                # overlap with connect_callback. sio_disconnect() clears
+                # self._sio, so this is only true if the connection was lost.
+                if self._sio is sio:
+                    self._reconnect_task = asyncio.create_task(
+                        self._reconnect(director_bearer_token)
+                    )
 
         sio.register_namespace(
             _C4DirectorNamespace(
