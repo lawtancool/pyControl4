@@ -178,3 +178,19 @@ async def test_get_all_item_info_returns_parsed(director):
         result = await director.get_all_item_info()
     assert isinstance(result, list)
     assert result[0]["id"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "expected_params"),
+    [(({"LEVEL": 50},), {"LEVEL": 50}), ((), {})],
+)
+async def test_send_command(director, args, expected_params):
+    """Command is posted to the item, with empty params by default."""
+    mock = AsyncMock(return_value="{}")
+    with patch.object(director, "send_post_request", new=mock):
+        result = await director.send_command(100, "SET_LEVEL", *args)
+    mock.assert_awaited_once_with(
+        "/api/v1/items/100/commands", "SET_LEVEL", expected_params
+    )
+    assert result == "{}"
