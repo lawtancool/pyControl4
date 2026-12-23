@@ -278,6 +278,11 @@ class C4Director:
         self, item_id: int, command: str, params: dict[str, Any] | None = None
     ) -> str:
         """Sends a command to the specified item.
+        Returns the Director's JSON response as a string.
+
+        Use this for items or commands that pyControl4 doesn't support yet.
+        Otherwise, prefer the class for the device, such as
+        `pyControl4.light.C4Light`.
 
         Parameters:
             `item_id` - The Control4 item ID.
