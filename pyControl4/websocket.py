@@ -5,6 +5,7 @@ updates using callbacks.
 from __future__ import annotations
 
 from typing import Any, Callable
+from functools import partial
 from types import MappingProxyType
 
 import aiohttp
@@ -165,6 +166,9 @@ class C4Websocket:
         self._sio: socketio.AsyncClient | None = None
         self._reconnect_task: asyncio.Task[None] | None = None
         self._reconnect_delay = _RECONNECT_DELAY
+        # Whether self._sio has lost its connection
+        self._connection_lost = False
+        # Whether disconnect_callback has been called since the last connect_callback
         self._disconnect_reported = False
 
     @property
@@ -259,49 +263,20 @@ class C4Websocket:
             reconnection=False, ssl_verify=True, http_session=http_session
         )
 
-        lost = False
-
-        async def on_subscribed() -> None:
-            if lost or self._sio is not sio:
-                return
-            self._reconnect_delay = _RECONNECT_DELAY
-            self._disconnect_reported = False
-            if self.connect_callback is not None:
-                await self.connect_callback()
-
-        async def on_disconnect() -> None:
-            # Ignore this if sio_disconnect() was called, or if it was already
-            # handled: a dropped connection can also make the subscription fail.
-            nonlocal lost
-            if lost or self._sio is not sio:
-                return
-            lost = True
-            try:
-                # Only once per outage, not for every failed subscription.
-                if not self._disconnect_reported:
-                    self._disconnect_reported = True
-                    if self.disconnect_callback is not None:
-                        await self.disconnect_callback()
-            finally:
-                # Reconnect only once the callback is done, so that it can't
-                # overlap with connect_callback. sio_disconnect() clears
-                # self._sio, so this is only true if the connection was lost.
-                if self._sio is sio:
-                    self._reconnect_task = asyncio.create_task(
-                        self._reconnect(director_bearer_token)
-                    )
-
         sio.register_namespace(
             _C4DirectorNamespace(
                 token=director_bearer_token,
                 url=self.base_url,
                 callback=self._callback,
                 session=self.session,
-                connect_callback=on_subscribed,
-                disconnect_callback=on_disconnect,
+                connect_callback=partial(self._on_subscribed, sio),
+                disconnect_callback=partial(
+                    self._on_connection_lost, sio, director_bearer_token
+                ),
             )
         )
         self._sio = sio
+        self._connection_lost = False
         try:
             await sio.connect(
                 self.wss_url,
@@ -315,6 +290,38 @@ class C4Websocket:
             raise
         if self._sio is not sio:  # Disconnected while connecting
             await sio.disconnect()
+
+    async def _on_subscribed(self, sio: socketio.AsyncClient) -> None:
+        if self._sio is not sio or self._connection_lost:
+            return
+        self._reconnect_delay = _RECONNECT_DELAY
+        self._disconnect_reported = False
+        if self.connect_callback is not None:
+            await self.connect_callback()
+
+    async def _on_connection_lost(
+        self, sio: socketio.AsyncClient, director_bearer_token: str
+    ) -> None:
+        # Ignore this if sio_disconnect() was called, which clears self._sio, or if
+        # it was already handled: a dropped connection can also make the
+        # subscription fail.
+        if self._sio is not sio or self._connection_lost:
+            return
+        self._connection_lost = True
+        try:
+            # Only once per outage, not for every failed subscription.
+            if not self._disconnect_reported:
+                self._disconnect_reported = True
+                if self.disconnect_callback is not None:
+                    await self.disconnect_callback()
+        finally:
+            # Reconnect only once the callback is done, so that it can't overlap
+            # with connect_callback. The callback can call sio_disconnect(), so
+            # check again.
+            if self._sio is sio:
+                self._reconnect_task = asyncio.create_task(
+                    self._reconnect(director_bearer_token)
+                )
 
     async def _reconnect(self, director_bearer_token: str) -> None:
         """Retries until connected. Cancelled by sio_disconnect()."""
