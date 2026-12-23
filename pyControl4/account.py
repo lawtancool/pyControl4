@@ -4,11 +4,13 @@ controller info, and retrieves a bearer token for connecting to a Control4 Direc
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, AsyncGenerator
 
 import aiohttp
 import asyncio
+import base64
+import binascii
 import json
 import logging
 
@@ -22,6 +24,35 @@ GET_CONTROLLERS_ENDPOINT = "https://apis.control4.com/account/v3/rest/accounts"
 APPLICATION_KEY = "78f6791373d61bea49fdb9fb8897f1f3af193f11"
 
 _LOGGER = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _null_async_context(
+    session: aiohttp.ClientSession,
+) -> AsyncGenerator[aiohttp.ClientSession, None]:
+    """Yields a caller-provided session without closing it, so it can be used in
+    the same `async with` as a temporary session that does need closing."""
+    yield session
+
+
+def _director_token_valid_seconds(token: str) -> int | None:
+    """Returns how long a director JWT is valid for, in seconds, read from its
+    ``iat`` and ``exp`` claims. Returns ``None`` if the token cannot be decoded
+    as a JWT or either claim is missing, since the token is still usable even
+    when its lifetime can't be read.
+
+    The signature is not verified; only the (public) payload is read.
+    """
+    try:
+        payload = token.split(".")[1]
+        # Restore the base64 padding that JWTs strip.
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+        # Control4 sends iat/exp as numbers, but int() also accepts a numeric
+        # string, so this tolerates either.
+        return int(claims["exp"]) - int(claims["iat"])
+    except (IndexError, KeyError, ValueError, TypeError, binascii.Error):
+        return None
 
 
 class C4Account:
@@ -273,3 +304,102 @@ class C4Account:
             msg = "Did not receive a director bearer token from the Control4 API."
             _LOGGER.error(msg + " Response: " + data)
             raise
+
+    async def _send_local_director_auth_request(
+        self,
+        ip: str,
+        username: str,
+        password: str,
+        session_no_verify_ssl: aiohttp.ClientSession | None = None,
+    ) -> str:
+        """Used internally to request a director bearer token directly from a
+        controller. Returns the controller's JSON response as a string.
+
+        Parameters:
+            `ip` - IP address of the Control4 Director/Controller.
+
+            `username` - Local account username, e.g. `"pro-installer"`.
+
+            `password` - That account's password.
+
+            `session_no_verify_ssl` - (Optional) An `aiohttp.ClientSession` that
+                does not verify SSL. If provided, it is not closed by the
+                library.
+        """
+        data_dict = {"user": username, "password": password}
+        url = f"https://{ip}/api/v1/localjwt"
+        # Directors use self-signed certificates, so SSL verification must be
+        # off. self.session is meant for the cloud API and may verify SSL, so it
+        # is not reused here; a caller that wants to supply a session passes a
+        # no-verify one explicitly.
+        session_ctx: AbstractAsyncContextManager[aiohttp.ClientSession]
+        if session_no_verify_ssl is not None:
+            session_ctx = _null_async_context(session_no_verify_ssl)
+        else:
+            session_ctx = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(ssl=False)
+            )
+        async with session_ctx as session:
+            async with asyncio.timeout(10):
+                async with session.post(url, json=data_dict) as resp:
+                    text = await resp.text()
+                    check_response_for_error(text)
+                    return text
+
+    async def get_director_bearer_token_local(
+        self,
+        ip: str,
+        username: str,
+        password: str,
+        session_no_verify_ssl: aiohttp.ClientSession | None = None,
+    ) -> dict[str, Any]:
+        """Returns a dictionary with a director bearer token obtained directly
+        from the controller, and the number of seconds it is valid for (usually
+        86400). Unlike `get_director_bearer_token`, this does not contact the
+        Control4 cloud API (`apis.control4.com`), so it keeps working when the
+        controller has no internet connection.
+
+        This needs a **local** account on the controller. The Control4
+        app/cloud account passed to `C4Account` is **not** a local account, and
+        the controller rejects it with `BadCredentials` ("Incorrect password").
+
+        `pro-installer` is the expected account: set its password in Composer
+        Pro's Identity agent. On OS versions before 3.1.1, the default `root` /
+        `t0talc0ntr0l4!` also works.
+
+        The returned token has the same form as one from
+        `get_director_bearer_token`, for example:
+
+            ```
+            {
+                "token": "eyJ...",
+                "validSeconds": 86400
+            }
+            ```
+
+        `validSeconds` is read from the token's own expiry claim, and is `None`
+        if that claim can't be read.
+
+        Parameters:
+            `ip` - The IP address of the Control4 Director/Controller.
+
+            `username` - Local account username, e.g. `"pro-installer"`.
+
+            `password` - That account's password.
+
+            `session_no_verify_ssl` - (Optional) An `aiohttp.ClientSession` that
+                does not verify SSL, since the controller uses a self-signed
+                certificate. If provided, it is not closed by the library. If
+                omitted, a temporary no-verify session is opened and closed for
+                this request.
+        """
+        data = await self._send_local_director_auth_request(
+            ip, username, password, session_no_verify_ssl
+        )
+        json_dict = json.loads(data)
+        token = json_dict.get("token") if isinstance(json_dict, dict) else None
+        if not token:
+            msg = "Did not receive a director bearer token from the controller."
+            _LOGGER.error(msg + " Response: " + data)
+            raise KeyError("Missing token in local director response")
+        return {"token": token, "validSeconds": _director_token_valid_seconds(token)}

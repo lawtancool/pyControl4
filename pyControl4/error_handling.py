@@ -53,7 +53,10 @@ ERROR_DETAILS = {
 
 DIRECTOR_ERRORS = {"Unauthorized": Unauthorized, "Invalid category": InvalidCategory}
 
-DIRECTOR_ERROR_DETAILS = {"Expired or invalid token": BadToken}
+DIRECTOR_ERROR_DETAILS = {
+    "Expired or invalid token": BadToken,
+    "Incorrect password": BadCredentials,
+}
 
 
 def _check_response_format(response_text: str) -> str:
