@@ -82,12 +82,16 @@ updates using callbacks.</p>
                         `ssl.create_default_context()` calls inside
                         the event loop.
 
-            `connect_callback` - (Optional) A callback to be called when the
-                Websocket connection is opened or reconnected after a network
-                error.
+            `connect_callback` - (Optional) An async callback, called without
+                arguments when the Websocket connection is opened, or
+                reconnected after a network error, and the Director has
+                accepted the subscription to updates.
 
-            `disconnect_callback` - (Optional) A callback to be called when
-                the Websocket connection is lost due to a network error.
+            `disconnect_callback` - (Optional) An async callback, called without
+                arguments when the Websocket connection is lost due to a
+                network error, or when subscribing to updates fails. It is
+                called once, however many attempts it takes to reconnect. It is
+                not called after `sio_disconnect()`.
         &#34;&#34;&#34;
         self.base_url: str = f&#34;https://{ip}&#34;
         self.wss_url: str = f&#34;wss://{ip}&#34;
@@ -98,6 +102,11 @@ updates using callbacks.</p>
         self._item_callbacks: dict[int, list[Callable[..., Any]]] = dict()
         self._sio: socketio.AsyncClient | None = None
         self._reconnect_task: asyncio.Task[None] | None = None
+        self._reconnect_delay = _RECONNECT_DELAY
+        # Whether self._sio has lost its connection
+        self._connection_lost = False
+        # Whether disconnect_callback has been called since the last connect_callback
+        self._disconnect_reported = False
 
     @property
     def item_callbacks(self) -&gt; MappingProxyType[int, list[Callable[..., Any]]]:
@@ -166,6 +175,7 @@ updates using callbacks.</p>
         &#34;&#34;&#34;
         # Disconnect previous sio object
         await self.sio_disconnect()
+        self._reconnect_delay = _RECONNECT_DELAY
         await self._open(director_bearer_token)
 
     async def _open(self, director_bearer_token: str) -&gt; None:
@@ -190,30 +200,20 @@ updates using callbacks.</p>
             reconnection=False, ssl_verify=True, http_session=http_session
         )
 
-        async def on_disconnect() -&gt; None:
-            try:
-                if self.disconnect_callback is not None:
-                    await self.disconnect_callback()
-            finally:
-                # Reconnect only once the callback is done, so that it can&#39;t
-                # overlap with connect_callback. sio_disconnect() clears
-                # self._sio, so this is only true if the connection was lost.
-                if self._sio is sio:
-                    self._reconnect_task = asyncio.create_task(
-                        self._reconnect(director_bearer_token)
-                    )
-
         sio.register_namespace(
             _C4DirectorNamespace(
                 token=director_bearer_token,
                 url=self.base_url,
                 callback=self._callback,
                 session=self.session,
-                connect_callback=self.connect_callback,
-                disconnect_callback=on_disconnect,
+                connect_callback=partial(self._on_subscribed, sio),
+                disconnect_callback=partial(
+                    self._on_connection_lost, sio, director_bearer_token
+                ),
             )
         )
         self._sio = sio
+        self._connection_lost = False
         try:
             await sio.connect(
                 self.wss_url,
@@ -228,17 +228,49 @@ updates using callbacks.</p>
         if self._sio is not sio:  # Disconnected while connecting
             await sio.disconnect()
 
+    async def _on_subscribed(self, sio: socketio.AsyncClient) -&gt; None:
+        if self._sio is not sio or self._connection_lost:
+            return
+        self._reconnect_delay = _RECONNECT_DELAY
+        self._disconnect_reported = False
+        if self.connect_callback is not None:
+            await self.connect_callback()
+
+    async def _on_connection_lost(
+        self, sio: socketio.AsyncClient, director_bearer_token: str
+    ) -&gt; None:
+        # Ignore this if sio_disconnect() was called, which clears self._sio, or if
+        # it was already handled: a dropped connection can also make the
+        # subscription fail.
+        if self._sio is not sio or self._connection_lost:
+            return
+        self._connection_lost = True
+        try:
+            # Only once per outage, not for every failed subscription.
+            if not self._disconnect_reported:
+                self._disconnect_reported = True
+                if self.disconnect_callback is not None:
+                    await self.disconnect_callback()
+        finally:
+            # Reconnect only once the callback is done, so that it can&#39;t overlap
+            # with connect_callback. The callback can call sio_disconnect(), so
+            # check again.
+            if self._sio is sio:
+                self._reconnect_task = asyncio.create_task(
+                    self._reconnect(director_bearer_token)
+                )
+
     async def _reconnect(self, director_bearer_token: str) -&gt; None:
         &#34;&#34;&#34;Retries until connected. Cancelled by sio_disconnect().&#34;&#34;&#34;
-        delay = _RECONNECT_DELAY
         while True:
+            delay = self._reconnect_delay
+            self._reconnect_delay = min(delay * 2, _RECONNECT_DELAY_MAX)
             await asyncio.sleep(delay * random.uniform(0.5, 1.5))
             try:
                 await self._open(director_bearer_token)
                 return
             except Exception as exc:
                 _LOGGER.debug(&#34;Reconnecting to Control4 Director failed: %s&#34;, exc)
-            delay = min(delay * 2, _RECONNECT_DELAY_MAX)
 
     async def sio_disconnect(self) -&gt; None:
         &#34;&#34;&#34;Disconnects the WebSockets connection, if it has been created, and
@@ -293,11 +325,15 @@ This session is also passed to the underlying
 socketio/engineio client to avoid blocking
 <code>ssl.create_default_context()</code> calls inside
 the event loop.</p>
-<p><code>connect_callback</code> - (Optional) A callback to be called when the
-Websocket connection is opened or reconnected after a network
-error.</p>
-<p><code>disconnect_callback</code> - (Optional) A callback to be called when
-the Websocket connection is lost due to a network error.</p></div>
+<p><code>connect_callback</code> - (Optional) An async callback, called without
+arguments when the Websocket connection is opened, or
+reconnected after a network error, and the Director has
+accepted the subscription to updates.</p>
+<p><code>disconnect_callback</code> - (Optional) An async callback, called without
+arguments when the Websocket connection is lost due to a
+network error, or when subscribing to updates fails. It is
+called once, however many attempts it takes to reconnect. It is
+not called after <code>sio_disconnect()</code>.</p></div>
 <h3>Instance variables</h3>
 <dl>
 <dt id="pyControl4.websocket.C4Websocket.item_callbacks"><code class="name">prop <span class="ident">item_callbacks</span> : MappingProxyType[int, list[Callable[..., Any]]]</code></dt>
@@ -416,6 +452,7 @@ removes all callbacks for this item_id.</p></div>
     &#34;&#34;&#34;
     # Disconnect previous sio object
     await self.sio_disconnect()
+    self._reconnect_delay = _RECONNECT_DELAY
     await self._open(director_bearer_token)</code></pre>
 </details>
 <div class="desc"><p>Start WebSockets connection and listen, using the provided
