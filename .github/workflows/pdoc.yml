@@ -5,37 +5,42 @@ on:
     branches: [master]
 
 permissions:
-  contents: write
+  contents: read
 
-# Each run pushes a commit to master, so runs must not overlap.
+# Deploy one at a time, and let a deployment that has started finish.
 concurrency:
   group: pdoc
 
 jobs:
-  generate-documentation:
+  build:
+    name: Generate documentation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          # Use the tip of master rather than the commit that triggered the run:
-          # a run that waited in the queue would otherwise be behind it.
-          ref: master
       - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
       - name: Generate documentation
-        run: |
-          pdoc --html pyControl4/ --output-dir docs-temp/ --force
-          cp -r docs-temp/pyControl4/. docs/
-      - name: Commit and push changes
-        run: |
-          git config user.email "action@github.com"
-          git config user.name "GitHub Action"
-          git add docs
-          if ! git diff --cached --quiet; then
-            git commit -m "Update documentation"
-            git pull --rebase
-            git push
-          fi
+        run: pdoc --html pyControl4/ --output-dir docs-temp/
+      - name: Upload documentation
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs-temp/pyControl4/
+
+  # Needs the Pages source in the repository settings to be "GitHub Actions".
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
