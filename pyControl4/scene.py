@@ -18,15 +18,17 @@ async def find_advanced_lighting_agent(director: C4Director) -> int | None:
     """Returns the item id of the system's Advanced Lighting agent.
 
     The agent's item id differs between systems, so it has to be found by its
-    proxy rather than hardcoded. Returns `None` on a system that has no
-    Advanced Lighting agent, and therefore no scenes.
+    type rather than hardcoded. The type is in the item's `proxy` on OS 4.2.1,
+    and in its `control` on OS 3.0.0, where the item has no `proxy`. Returns
+    `None` on a system that has no Advanced Lighting agent, and therefore no
+    scenes.
 
     Parameters:
         `director` - A `pyControl4.director.C4Director` object that corresponds
                      to the Control4 Director to search.
     """
     for item in await director.get_all_item_info():
-        if item.get("proxy") == ADVANCED_LIGHTING_PROXY:
+        if ADVANCED_LIGHTING_PROXY in (item.get("proxy"), item.get("control")):
             item_id: int = item["id"]
             return item_id
     return None
