@@ -47,16 +47,20 @@ def _toggle_companion_ids(scenes: list[dict[str, Any]]) -> set[int]:
     scene the agent did not report. Erring this way leaves an extra scene in
     the list rather than hiding a real one.
     """
+    names_and_ids: list[tuple[str, int]] = [
+        (scene["name"], scene["scene_id"])
+        for scene in scenes
+        if scene.get("name") is not None and scene.get("scene_id") is not None
+    ]
     ids_by_name: dict[str, set[int]] = {}
-    for scene in scenes:
-        ids_by_name.setdefault(scene["name"], set()).add(scene["scene_id"])
+    for name, scene_id in names_and_ids:
+        ids_by_name.setdefault(name, set()).add(scene_id)
 
     return {
-        scene["scene_id"]
-        for scene in scenes
-        if scene["name"].endswith(TOGGLE_NAME_SUFFIX)
-        and scene["scene_id"] - 1
-        in ids_by_name.get(scene["name"][: -len(TOGGLE_NAME_SUFFIX)], ())
+        scene_id
+        for name, scene_id in names_and_ids
+        if name.endswith(TOGGLE_NAME_SUFFIX)
+        and scene_id - 1 in ids_by_name.get(name[: -len(TOGGLE_NAME_SUFFIX)], ())
     }
 
 
@@ -109,7 +113,7 @@ class C4AdvancedLighting:
     ) -> list[dict[str, Any]]:
         """Returns a list of the system's Advanced Lighting Scenes.
 
-        Each scene has at least the keys `scene_id` (int), `name` (str) and
+        Each scene normally has the keys `scene_id` (int), `name` (str) and
         `is_active` (bool). Systems may also report `ramp_capable`, `full_on`,
         `full_off`, `user_defined` and `lock_loads`.
 
@@ -125,7 +129,7 @@ class C4AdvancedLighting:
         if include_toggle_companions:
             return scenes
         companion_ids = _toggle_companion_ids(scenes)
-        return [s for s in scenes if s["scene_id"] not in companion_ids]
+        return [s for s in scenes if s.get("scene_id") not in companion_ids]
 
     async def activate_scene(self, scene_id: int) -> None:
         """Activates a lighting scene, ramping its loads to their scene levels.

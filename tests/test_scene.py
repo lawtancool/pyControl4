@@ -260,6 +260,24 @@ async def test_orphan_toggle_companion_is_kept(director):
 
 
 @pytest.mark.asyncio
+async def test_scene_missing_name_or_id_is_kept(director):
+    """A scene without a name or id is left in the list, and companions of
+    the other scenes are still left out."""
+    scenes = [
+        {"scene_id": 4, "is_active": False},
+        {"name": "No id", "is_active": False},
+        _scene(18, "Office mellow"),
+        _scene(19, "Office mellow (Toggle)"),
+    ]
+    agent = C4AdvancedLighting(director, AGENT_ITEM_ID)
+    with patch.object(
+        director, "send_get_request", new=AsyncMock(return_value=json.dumps(scenes))
+    ):
+        result = await agent.get_scenes()
+    assert result == scenes[:3]
+
+
+@pytest.mark.asyncio
 async def test_find_advanced_lighting_agent(director):
     """The agent is found by its proxy, whatever its item id is."""
     with patch.object(
