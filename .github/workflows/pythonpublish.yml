@@ -4,23 +4,23 @@ on:
   release:
     types: [published]
 
-permissions:
-  contents: read
-
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # PyPI's trusted publisher settings name this environment and this file, so
+    # renaming either one here breaks publishing until PyPI is updated to match.
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write # Lets PyPI verify that this workflow is publishing
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
-      - name: Install dependencies
-        run: pip install build twine
+      - name: Install build
+        run: pip install build
       - name: Build package
         run: python -m build
       - name: Publish to PyPI
-        env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}
-        run: twine upload dist/*
+        uses: pypa/gh-action-pypi-publish@release/v1
