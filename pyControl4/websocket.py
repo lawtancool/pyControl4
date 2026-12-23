@@ -98,6 +98,61 @@ class _C4DirectorNamespace(socketio.AsyncClientNamespace):  # type: ignore[misc]
         pass
 
 
+class _C4SocketClient(socketio.AsyncClient):  # type: ignore[misc]
+    """A socket.io client that can reconnect using the caller's connector, and
+    that stays disconnected after `disconnect()` is called.
+    """
+
+    def __init__(
+        self, connector: aiohttp.BaseConnector | None = None, **kwargs: Any
+    ) -> None:
+        super().__init__(**kwargs)
+        self._connector = connector
+        self._stopped = False
+
+    async def connect(self, *args: Any, **kwargs: Any) -> None:
+        """Connects to the Director. socket.io also calls this for every
+        attempt to reconnect after the connection is lost.
+        """
+        if self._stopped:
+            # disconnect() was called while a reconnect was pending. Setting
+            # the event makes socket.io's reconnect loop exit.
+            self._reconnect_abort.set()
+            raise socketio.exceptions.ConnectionError("Client was disconnected")
+
+        if self._connector is not None:
+            # engineio closes its session when the connection is lost, and would
+            # replace it with one that verifies certificates. Directors use
+            # self-signed certificates, so that session could never reconnect.
+            # connector_owner=False keeps the caller's connector open when
+            # engineio closes this session.
+            await self._close_http_session()
+            self.eio.http = aiohttp.ClientSession(
+                connector=self._connector, connector_owner=False
+            )
+
+        try:
+            await super().connect(*args, **kwargs)
+        except BaseException:
+            await self._close_http_session()
+            raise
+
+        if self._stopped:
+            # disconnect() was called while this attempt was in progress.
+            await super().disconnect()
+
+    async def disconnect(self) -> None:
+        """Disconnects from the Director and stops any pending reconnect."""
+        self._stopped = True
+        self._reconnect_abort.set()
+        await super().disconnect()
+
+    async def _close_http_session(self) -> None:
+        """Closes engineio's own session, which is never the caller's."""
+        if self.eio.http is not None and not self.eio.http.closed:
+            await self.eio.http.close()
+
+
 class C4Websocket:
     def __init__(
         self,
@@ -207,17 +262,16 @@ class C4Websocket:
         await self.sio_disconnect()
 
         if self.session is not None:
-            # Create a new session using the caller's connector so engineio
-            # can safely close it in _reset() without affecting the caller's
-            # session.  Setting ssl_verify=True prevents engineio from
-            # creating its own no-verify SSLContext, allowing the
-            # connector's SSL configuration to take effect.
-            http_session = aiohttp.ClientSession(
-                connector=self.session.connector, connector_owner=False
+            # Pass only the caller's connector, so engineio can safely close its
+            # own session in _reset() without affecting the caller's session.
+            # Setting ssl_verify=True prevents engineio from creating its own
+            # no-verify SSLContext, allowing the connector's SSL configuration
+            # to take effect.
+            self._sio = _C4SocketClient(
+                connector=self.session.connector, ssl_verify=True
             )
-            self._sio = socketio.AsyncClient(ssl_verify=True, http_session=http_session)
         else:
-            self._sio = socketio.AsyncClient(ssl_verify=False)
+            self._sio = _C4SocketClient(ssl_verify=False)
         self._sio.register_namespace(
             _C4DirectorNamespace(
                 token=director_bearer_token,
