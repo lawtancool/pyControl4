@@ -260,9 +260,15 @@ async def test_orphan_toggle_companion_is_kept(director):
 
 
 @pytest.mark.asyncio
-async def test_scene_missing_name_or_id_is_kept(director):
-    """A scene without a name or id is left in the list, and companions of
-    the other scenes are still left out."""
+@pytest.mark.parametrize(
+    ("include_toggle_companions", "expected_ids"),
+    [(False, [4, 18]), (True, [4, 18, 19])],
+)
+async def test_scene_missing_name_or_id(
+    director, include_toggle_companions, expected_ids
+):
+    """A scene without an id is left out, since it can't be controlled. A
+    scene that only lacks a name is kept."""
     scenes = [
         {"scene_id": 4, "is_active": False},
         {"name": "No id", "is_active": False},
@@ -273,8 +279,10 @@ async def test_scene_missing_name_or_id_is_kept(director):
     with patch.object(
         director, "send_get_request", new=AsyncMock(return_value=json.dumps(scenes))
     ):
-        result = await agent.get_scenes()
-    assert result == scenes[:3]
+        result = await agent.get_scenes(
+            include_toggle_companions=include_toggle_companions
+        )
+    assert [s["scene_id"] for s in result] == expected_ids
 
 
 @pytest.mark.asyncio

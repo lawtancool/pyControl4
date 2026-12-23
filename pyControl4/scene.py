@@ -50,7 +50,7 @@ def _toggle_companion_ids(scenes: list[dict[str, Any]]) -> set[int]:
     names_and_ids: list[tuple[str, int]] = [
         (scene["name"], scene["scene_id"])
         for scene in scenes
-        if scene.get("name") is not None and scene.get("scene_id") is not None
+        if scene.get("name") is not None
     ]
     ids_by_name: dict[str, set[int]] = {}
     for name, scene_id in names_and_ids:
@@ -113,23 +113,27 @@ class C4AdvancedLighting:
     ) -> list[dict[str, Any]]:
         """Returns a list of the system's Advanced Lighting Scenes.
 
-        Each scene normally has the keys `scene_id` (int), `name` (str) and
+        Each scene has the key `scene_id` (int), and normally `name` (str) and
         `is_active` (bool). Systems may also report `ramp_capable`, `full_on`,
         `full_off`, `user_defined` and `lock_loads`.
+
+        Scenes without a `scene_id` are left out, since they can't be
+        controlled. Scenes without a `name` are kept.
 
         Generated `<name> (Toggle)` companion scenes are left out, since they
         duplicate the state of the scene they toggle.
 
         Parameters:
-            `include_toggle_companions` - (bool) Return every scene the agent
-                                          reports, companions included
+            `include_toggle_companions` - (bool) Return companion scenes as well
         """
         data = await self.director.send_get_request(ADVANCED_LIGHTING_URI)
-        scenes: list[dict[str, Any]] = json.loads(data)
+        scenes: list[dict[str, Any]] = [
+            scene for scene in json.loads(data) if scene.get("scene_id") is not None
+        ]
         if include_toggle_companions:
             return scenes
         companion_ids = _toggle_companion_ids(scenes)
-        return [s for s in scenes if s.get("scene_id") not in companion_ids]
+        return [s for s in scenes if s["scene_id"] not in companion_ids]
 
     async def activate_scene(self, scene_id: int) -> None:
         """Activates a lighting scene, ramping its loads to their scene levels.
