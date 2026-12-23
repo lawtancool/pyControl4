@@ -1,54 +1,179 @@
-"""Tests for SSL context passthrough in C4Websocket."""
+"""Tests for how C4Websocket sets up SSL and sessions, and how it reconnects."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+import asyncio
+import ssl
+from unittest.mock import AsyncMock, patch
 
 import aiohttp
-import socketio_v4
 import pytest
+import pytest_asyncio
+import socketio_v4
 
+from pyControl4 import websocket
 from pyControl4.websocket import C4Websocket
 
 
-@pytest.mark.asyncio
-async def test_sio_connect_without_session():
-    """Test that sio_connect uses ssl_verify=False without http_session when
-    no session is provided."""
-    ws = C4Websocket("192.168.1.1")
-    with patch.object(
-        socketio_v4.AsyncClient, "__init__", return_value=None
-    ) as mock_init, patch.object(
-        socketio_v4.AsyncClient, "register_namespace"
-    ), patch.object(
-        socketio_v4.AsyncClient, "connect", new_callable=AsyncMock
-    ):
-        await ws.sio_connect("test-token")
-        mock_init.assert_called_once_with(ssl_verify=False)
+@pytest_asyncio.fixture
+async def session():
+    async with aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(ssl=False)
+    ) as caller_session:
+        yield caller_session
+
+
+@pytest.fixture
+def clients(monkeypatch):
+    """Fakes socket.io connections and removes the delay between attempts.
+
+    Returns the clients that tried to connect. Add errors to `clients.errors` to
+    make the next attempts fail.
+    """
+    monkeypatch.setattr(websocket, "_RECONNECT_DELAY", 0)
+
+    class Clients(list):
+        errors: list = []
+
+    connected = Clients()
+
+    async def connect(self, *args, **kwargs):
+        connected.append(self)
+        if connected.errors:
+            raise connected.errors.pop(0)
+
+    monkeypatch.setattr(socketio_v4.AsyncClient, "connect", connect)
+    monkeypatch.setattr(socketio_v4.AsyncClient, "disconnect", AsyncMock())
+    return connected
+
+
+async def _lose_connection(ws):
+    """Does what socket.io does when the connection drops."""
+    await ws._sio.namespace_handlers["/"].on_disconnect()
+
+
+async def _close_sessions(clients):
+    for client in clients:
+        await client.eio.http.close()
 
 
 @pytest.mark.asyncio
-async def test_sio_connect_with_session():
-    """Test that sio_connect creates a new session sharing the caller's
-    connector and passes it as http_session, so engineio can safely close
-    it without affecting the caller's session."""
-    mock_connector = MagicMock()
-    mock_session = MagicMock()
-    mock_session.connector = mock_connector
-    ws = C4Websocket("192.168.1.1", session_no_verify_ssl=mock_session)
-    with patch.object(
-        socketio_v4.AsyncClient, "__init__", return_value=None
-    ) as mock_init, patch.object(
-        socketio_v4.AsyncClient, "register_namespace"
-    ), patch.object(
-        socketio_v4.AsyncClient, "connect", new_callable=AsyncMock
-    ), patch.object(
-        aiohttp, "ClientSession"
-    ) as mock_session_cls:
-        mock_http_session = MagicMock()
-        mock_session_cls.return_value = mock_http_session
-        await ws.sio_connect("test-token")
-        mock_session_cls.assert_called_once_with(
-            connector=mock_connector, connector_owner=False
-        )
-        mock_init.assert_called_once_with(
-            ssl_verify=True, http_session=mock_http_session
-        )
+@pytest.mark.parametrize("use_session", [True, False])
+async def test_connection_uses_connector_ssl_configuration(session, use_session):
+    """engineio connects with a session of its own, leaves SSL to that session's
+    connector, and never creates an SSLContext in the event loop."""
+    attempts = []
+
+    async def ws_connect(self, *args, **kwargs):
+        attempts.append((self, self.connector, kwargs))
+        raise aiohttp.ClientConnectionError("refused")
+
+    ws = C4Websocket("192.0.2.1", session if use_session else None)
+    with patch.object(aiohttp.ClientSession, "ws_connect", ws_connect), patch.object(
+        ssl, "create_default_context"
+    ) as create_default_context:
+        with pytest.raises(socketio_v4.exceptions.ConnectionError):
+            await ws.sio_connect("test-token")
+
+    [(used_session, connector, kwargs)] = attempts
+    assert used_session is not session
+    assert (connector is session.connector) == use_session
+    assert connector._ssl is False
+    assert "ssl" not in kwargs
+    create_default_context.assert_not_called()
+    # The failed attempt is cleaned up without closing anything of the caller's.
+    assert used_session.closed
+    assert not session.closed
+    assert not session.connector.closed
+
+
+@pytest.mark.asyncio
+async def test_reconnects_with_new_client_and_session(session, clients):
+    """After losing the connection, every attempt uses a new client and a new
+    session on the caller's connector, until one succeeds."""
+    ws = C4Websocket("192.0.2.1", session)
+    await ws.sio_connect("test-token")
+    clients.errors = [socketio_v4.exceptions.ConnectionError("offline")] * 2
+
+    await _lose_connection(ws)
+    await asyncio.wait_for(ws._reconnect_task, 5)
+
+    assert len(clients) == 4
+    assert len({id(client) for client in clients}) == 4
+    assert len({id(client.eio.http) for client in clients}) == 4
+    assert ws._sio is clients[-1]
+    assert clients[-1].eio.http.connector is session.connector
+    assert [client.eio.http.closed for client in clients[1:]] == [True, True, False]
+    await _close_sessions(clients)
+
+
+@pytest.mark.asyncio
+async def test_reconnects_if_disconnect_callback_raises(session, clients):
+    """An error in the caller's callback doesn't stop the reconnect."""
+    callback = AsyncMock(side_effect=RuntimeError("boom"))
+    ws = C4Websocket("192.0.2.1", session, disconnect_callback=callback)
+    await ws.sio_connect("test-token")
+
+    with pytest.raises(RuntimeError):
+        await _lose_connection(ws)
+    await asyncio.wait_for(ws._reconnect_task, 5)
+
+    callback.assert_awaited_once()
+    assert len(clients) == 2
+    await _close_sessions(clients)
+
+
+@pytest.mark.asyncio
+async def test_disconnect_stops_reconnecting(session, clients, monkeypatch):
+    """sio_disconnect() returns promptly and stops a pending reconnect."""
+    ws = C4Websocket("192.0.2.1", session)
+    await ws.sio_connect("test-token")
+    monkeypatch.setattr(websocket, "_RECONNECT_DELAY", 60)
+    await _lose_connection(ws)
+    reconnect_task = ws._reconnect_task
+
+    await asyncio.wait_for(ws.sio_disconnect(), 1)
+    await asyncio.wait([reconnect_task], timeout=1)
+
+    assert reconnect_task.cancelled()
+    assert len(clients) == 1
+    await _close_sessions(clients)
+
+
+@pytest.mark.asyncio
+async def test_explicit_disconnect_does_not_reconnect(session, clients):
+    """The disconnect event that follows sio_disconnect() is not treated as a
+    lost connection."""
+    ws = C4Websocket("192.0.2.1", session)
+    await ws.sio_connect("test-token")
+    namespace = ws._sio.namespace_handlers["/"]
+
+    await ws.sio_disconnect()
+    await namespace.on_disconnect()
+
+    assert ws._reconnect_task is None
+    await _close_sessions(clients)
+
+
+@pytest.mark.asyncio
+async def test_disconnect_while_connecting(session, monkeypatch):
+    """A connection that completes after sio_disconnect() is closed again."""
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def connect(self, *args, **kwargs):
+        started.set()
+        await finish.wait()
+
+    disconnect = AsyncMock()
+    monkeypatch.setattr(socketio_v4.AsyncClient, "connect", connect)
+    monkeypatch.setattr(socketio_v4.AsyncClient, "disconnect", disconnect)
+    ws = C4Websocket("192.0.2.1", session)
+    attempt = asyncio.create_task(ws.sio_connect("test-token"))
+    await started.wait()
+    client = ws._sio
+
+    await ws.sio_disconnect()
+    finish.set()
+    await attempt
+
+    assert disconnect.await_count == 2
+    assert ws._sio is None
+    await client.eio.http.close()
