@@ -38,18 +38,13 @@ class _C4DirectorNamespace(socketio.AsyncClientNamespace):  # type: ignore[misc]
         self.disconnect_callback: Callable[..., Any] | None = kwargs.pop(
             "disconnect_callback"
         )
-        self.subscribed_callback: Callable[[], None] = kwargs.pop("subscribed_callback")
         super().__init__(*args, **kwargs)
         self.uri = _NAMESPACE_URI
         self.subscription_id: str | None = None
         self.connected: bool = False
-        self._connect_callback_lock = asyncio.Lock()
 
     async def on_connect(self) -> None:
         _LOGGER.debug("Control4 Director socket.io connection established!")
-        if self.connect_callback is not None:
-            async with self._connect_callback_lock:
-                await self.connect_callback()
 
     async def on_disconnect(self) -> None:
         self.connected = False
@@ -88,14 +83,13 @@ class _C4DirectorNamespace(socketio.AsyncClientNamespace):  # type: ignore[misc]
                     type(exc).__name__,
                 )
                 # No updates arrive without a subscription, so treat this as a
-                # lost connection. Wait for connect_callback first, so that it
-                # can't overlap with disconnect_callback.
-                async with self._connect_callback_lock:
-                    await self.disconnect()
-                    # socket.io doesn't do this when we are the one to disconnect
-                    await self.on_disconnect()
+                # lost connection.
+                await self.disconnect()
+                # socket.io doesn't do this when we are the one to disconnect
+                await self.on_disconnect()
             else:
-                self.subscribed_callback()
+                if self.connect_callback is not None:
+                    await self.connect_callback()
 
     async def _subscribe(self, client_id: str) -> None:
         _LOGGER.debug("Fetching subscriptionID from Control4")
@@ -150,12 +144,16 @@ class C4Websocket:
                         `ssl.create_default_context()` calls inside
                         the event loop.
 
-            `connect_callback` - (Optional) A callback to be called when the
-                Websocket connection is opened or reconnected after a network
-                error.
+            `connect_callback` - (Optional) An async callback, called without
+                arguments when the Websocket connection is opened, or
+                reconnected after a network error, and the Director has
+                accepted the subscription to updates.
 
-            `disconnect_callback` - (Optional) A callback to be called when
-                the Websocket connection is lost due to a network error.
+            `disconnect_callback` - (Optional) An async callback, called without
+                arguments when the Websocket connection is lost due to a
+                network error, or when subscribing to updates fails. It is
+                called once, however many attempts it takes to reconnect. It is
+                not called after `sio_disconnect()`.
         """
         self.base_url: str = f"https://{ip}"
         self.wss_url: str = f"wss://{ip}"
@@ -167,6 +165,7 @@ class C4Websocket:
         self._sio: socketio.AsyncClient | None = None
         self._reconnect_task: asyncio.Task[None] | None = None
         self._reconnect_delay = _RECONNECT_DELAY
+        self._disconnect_reported = False
 
     @property
     def item_callbacks(self) -> MappingProxyType[int, list[Callable[..., Any]]]:
@@ -235,11 +234,8 @@ class C4Websocket:
         """
         # Disconnect previous sio object
         await self.sio_disconnect()
-        self._reset_reconnect_delay()
-        await self._open(director_bearer_token)
-
-    def _reset_reconnect_delay(self) -> None:
         self._reconnect_delay = _RECONNECT_DELAY
+        await self._open(director_bearer_token)
 
     async def _open(self, director_bearer_token: str) -> None:
         """Connects using a new socket.io client and session. If the connection
@@ -265,6 +261,14 @@ class C4Websocket:
 
         lost = False
 
+        async def on_subscribed() -> None:
+            if lost or self._sio is not sio:
+                return
+            self._reconnect_delay = _RECONNECT_DELAY
+            self._disconnect_reported = False
+            if self.connect_callback is not None:
+                await self.connect_callback()
+
         async def on_disconnect() -> None:
             # Ignore this if sio_disconnect() was called, or if it was already
             # handled: a dropped connection can also make the subscription fail.
@@ -273,8 +277,11 @@ class C4Websocket:
                 return
             lost = True
             try:
-                if self.disconnect_callback is not None:
-                    await self.disconnect_callback()
+                # Only once per outage, not for every failed subscription.
+                if not self._disconnect_reported:
+                    self._disconnect_reported = True
+                    if self.disconnect_callback is not None:
+                        await self.disconnect_callback()
             finally:
                 # Reconnect only once the callback is done, so that it can't
                 # overlap with connect_callback. sio_disconnect() clears
@@ -290,9 +297,8 @@ class C4Websocket:
                 url=self.base_url,
                 callback=self._callback,
                 session=self.session,
-                connect_callback=self.connect_callback,
+                connect_callback=on_subscribed,
                 disconnect_callback=on_disconnect,
-                subscribed_callback=self._reset_reconnect_delay,
             )
         )
         self._sio = sio
