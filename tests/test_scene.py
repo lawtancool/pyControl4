@@ -295,6 +295,27 @@ async def test_find_advanced_lighting_agent(director):
 
 
 @pytest.mark.asyncio
+async def test_find_advanced_lighting_agent_by_control(director):
+    """OS 3.0.0 reports the agent's type as `control`, with no `proxy`."""
+    items = [
+        {
+            "id": 419,
+            "name": "Z-Wave Scenes",
+            "type": 9,
+            "control": "control4_agent_zwave_scenes",
+        },
+        {
+            "id": 71,
+            "name": "Advanced Lighting",
+            "type": 9,
+            "control": "control4_agent_adv_lighting",
+        },
+    ]
+    with patch.object(director, "get_all_item_info", new=AsyncMock(return_value=items)):
+        assert await find_advanced_lighting_agent(director) == 71
+
+
+@pytest.mark.asyncio
 async def test_find_advanced_lighting_agent_absent(director):
     """A system with no Advanced Lighting agent returns None, not an error."""
     with patch.object(
