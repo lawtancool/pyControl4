@@ -364,10 +364,8 @@ class C4Account:
         the controller rejects it with `BadCredentials` ("Incorrect password").
 
         `pro-installer` is the expected account: set its password in Composer
-        Pro's Identity agent, whose purpose is to change the pro-installer
-        login's password. On older OS versions, the default `root` /
-        `t0talc0ntr0l4!` login can also work, but OS 3.1.1 removed that default
-        password, so `pro-installer` is the portable choice.
+        Pro's Identity agent. On OS versions before 3.1.1, the default `root` /
+        `t0talc0ntr0l4!` also works.
 
         The returned token has the same form as one from
         `get_director_bearer_token`, for example:
