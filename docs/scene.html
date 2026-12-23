@@ -57,23 +57,27 @@ el.replaceWith(d);
     &#34;&#34;&#34;Returns the item id of the system&#39;s Advanced Lighting agent.
 
     The agent&#39;s item id differs between systems, so it has to be found by its
-    proxy rather than hardcoded. Returns `None` on a system that has no
-    Advanced Lighting agent, and therefore no scenes.
+    type rather than hardcoded. The type is in the item&#39;s `proxy` on OS 4.2.1,
+    and in its `control` on OS 3.0.0, where the item has no `proxy`. Returns
+    `None` on a system that has no Advanced Lighting agent, and therefore no
+    scenes.
 
     Parameters:
         `director` - A `pyControl4.director.C4Director` object that corresponds
                      to the Control4 Director to search.
     &#34;&#34;&#34;
     for item in await director.get_all_item_info():
-        if item.get(&#34;proxy&#34;) == ADVANCED_LIGHTING_PROXY:
+        if ADVANCED_LIGHTING_PROXY in (item.get(&#34;proxy&#34;), item.get(&#34;control&#34;)):
             item_id: int = item[&#34;id&#34;]
             return item_id
     return None</code></pre>
 </details>
 <div class="desc"><p>Returns the item id of the system's Advanced Lighting agent.</p>
 <p>The agent's item id differs between systems, so it has to be found by its
-proxy rather than hardcoded. Returns <code>None</code> on a system that has no
-Advanced Lighting agent, and therefore no scenes.</p>
+type rather than hardcoded. The type is in the item's <code>proxy</code> on OS 4.2.1,
+and in its <code>control</code> on OS 3.0.0, where the item has no <code>proxy</code>. Returns
+<code>None</code> on a system that has no Advanced Lighting agent, and therefore no
+scenes.</p>
 <h2 id="parameters">Parameters</h2>
 <p><code>director</code> - A <code><a title="pyControl4.director.C4Director" href="director.html#pyControl4.director.C4Director">C4Director</a></code> object that corresponds
 to the Control4 Director to search.</p></div>
