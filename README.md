@@ -65,6 +65,36 @@ scene_id = ...  # Replace with one of the ids printed above
 asyncio.run(advanced_lighting.toggle_scene(scene_id))
 ```
 
+## Getting a director token without the cloud
+
+The flow above gets the director bearer token from Control4's cloud API
+(`apis.control4.com`), so it needs an internet connection. You can instead get
+the token directly from the controller, which keeps working offline:
+
+```python
+from pyControl4.account import C4Account
+from pyControl4.director import C4Director
+import asyncio
+
+ip = "192.168.1.25"
+
+"""Use a local account on the controller, such as pro-installer.
+Set its password in Composer Pro's Identity agent. The Control4
+app/cloud account does NOT work here."""
+account = C4Account("pro-installer", "your-pro-installer-password")
+director_bearer_token = asyncio.run(
+    account.get_director_bearer_token_local(ip, "pro-installer", "your-pro-installer-password")
+)["token"]
+
+director = C4Director(ip, director_bearer_token)
+print(asyncio.run(director.get_all_item_info()))
+```
+
+`get_director_bearer_token_local` returns the same `{"token": ..., "validSeconds": ...}`
+shape as `get_director_bearer_token`, so the rest of the usage is unchanged. The
+token is still issued per controller and expires (usually after 24 hours), so
+request a fresh one when it does.
+
 ## Contributing
 Pull requests are welcome! Please lint your Python code with `flake8` and format it with [Black](https://pypi.org/project/black/).
 
