@@ -10,6 +10,7 @@ import pytest_asyncio
 import socketio_v4
 
 from pyControl4 import websocket
+from pyControl4.error_handling import C4Exception
 from pyControl4.websocket import C4Websocket
 
 
@@ -216,3 +217,132 @@ async def test_disconnect_while_connecting(session, monkeypatch):
     assert disconnect.await_count == 2
     assert ws._sio is None
     await client.eio.http.close()
+
+
+@pytest.fixture
+def subscribe(monkeypatch):
+    """Fakes the subscription request. It succeeds unless given a side effect."""
+    mock = AsyncMock()
+    monkeypatch.setattr(websocket._C4DirectorNamespace, "_subscribe", mock)
+    monkeypatch.setattr(websocket._C4DirectorNamespace, "emit", AsyncMock())
+    return mock
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [asyncio.TimeoutError(), C4Exception("busy")])
+async def test_reconnects_if_subscription_fails(
+    session, clients, subscribe, caplog, error
+):
+    """Without a subscription no updates arrive, so it counts as a lost
+    connection. The error's message can contain the token, so it isn't logged."""
+    callback = AsyncMock()
+    subscribe.side_effect = error
+    ws = C4Websocket("192.0.2.1", session, disconnect_callback=callback)
+    await ws.sio_connect("test-token")
+    client = ws._sio
+
+    await client.namespace_handlers["/"].trigger_event("clientId", "client")
+    await asyncio.wait_for(ws._reconnect_task, 5)
+
+    client.disconnect.assert_awaited_once()
+    callback.assert_awaited_once()
+    assert len(clients) == 2
+    assert type(error).__name__ in caplog.text
+    assert "busy" not in caplog.text
+    await _close_sessions(clients)
+
+
+@pytest.mark.asyncio
+async def test_lost_connection_is_handled_once(session, clients, subscribe):
+    """A dropped connection that also makes the subscription fail only causes one
+    disconnect callback and one reconnect."""
+    callback = AsyncMock()
+    ws = C4Websocket("192.0.2.1", session, disconnect_callback=callback)
+    await ws.sio_connect("test-token")
+    namespace = ws._sio.namespace_handlers["/"]
+
+    async def drop_connection(client_id):
+        await namespace.on_disconnect()
+        raise aiohttp.ClientConnectionError
+
+    subscribe.side_effect = drop_connection
+    await namespace.trigger_event("clientId", "client")
+    await asyncio.wait_for(ws._reconnect_task, 5)
+
+    callback.assert_awaited_once()
+    assert len(clients) == 2
+    await _close_sessions(clients)
+
+
+@pytest.mark.asyncio
+async def test_disconnect_while_subscribing(session, clients, subscribe):
+    """A subscription that fails after sio_disconnect() is ignored."""
+    callback = AsyncMock()
+    ws = C4Websocket("192.0.2.1", session, disconnect_callback=callback)
+    await ws.sio_connect("test-token")
+    namespace = ws._sio.namespace_handlers["/"]
+
+    async def disconnect(client_id):
+        await ws.sio_disconnect()
+        raise aiohttp.ClientConnectionError
+
+    subscribe.side_effect = disconnect
+    await namespace.trigger_event("clientId", "client")
+
+    callback.assert_not_awaited()
+    assert ws._reconnect_task is None
+    assert len(clients) == 1
+    await _close_sessions(clients)
+
+
+@pytest.mark.asyncio
+async def test_failed_subscription_waits_for_connect_callback(
+    session, clients, subscribe
+):
+    """A slow connect callback finishes before the disconnect callback starts."""
+    events = []
+
+    async def connect_callback():
+        await asyncio.sleep(0.05)
+        events.append("connect")
+
+    async def disconnect_callback():
+        events.append("disconnect")
+
+    subscribe.side_effect = C4Exception("busy")
+    ws = C4Websocket("192.0.2.1", session, connect_callback, disconnect_callback)
+    await ws.sio_connect("test-token")
+    namespace = ws._sio.namespace_handlers["/"]
+
+    await asyncio.gather(
+        namespace.trigger_event("connect"),
+        namespace.trigger_event("clientId", "client"),
+    )
+    await asyncio.wait_for(ws._reconnect_task, 5)
+
+    assert events == ["connect", "disconnect"]
+    await _close_sessions(clients)
+
+
+@pytest.mark.asyncio
+async def test_reconnect_delay_grows_until_subscribed(
+    session, clients, subscribe, monkeypatch
+):
+    """Connecting isn't enough to reset the delay, only subscribing is."""
+    monkeypatch.setattr(websocket, "_RECONNECT_DELAY", 0.001)
+    monkeypatch.setattr(websocket, "_RECONNECT_DELAY_MAX", 0.004)
+    subscribe.side_effect = C4Exception("busy")
+    ws = C4Websocket("192.0.2.1", session)
+    await ws.sio_connect("test-token")
+
+    delays = []
+    for _ in range(4):
+        delays.append(ws._reconnect_delay)
+        await ws._sio.namespace_handlers["/"].trigger_event("clientId", "client")
+        await asyncio.wait_for(ws._reconnect_task, 5)
+    assert delays == [0.001, 0.002, 0.004, 0.004]
+
+    subscribe.side_effect = None
+    await ws._sio.namespace_handlers["/"].trigger_event("clientId", "client")
+    assert ws._reconnect_delay == 0.001
+    await _close_sessions(clients)
