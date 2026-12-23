@@ -9,6 +9,7 @@ from types import MappingProxyType
 
 import aiohttp
 import asyncio
+import random
 import socketio_v4 as socketio  # type: ignore[import-untyped]
 import logging
 
@@ -19,6 +20,9 @@ _LOGGER = logging.getLogger(__name__)
 _NAMESPACE_URI = "/api/v1/items/datatoui"
 _PROBE_MESSAGE = "2probe"
 _STATUS_ACK_MESSAGE = "2"
+# Seconds to wait before reconnecting. Doubles after each failure, up to the maximum.
+_RECONNECT_DELAY = 1.0
+_RECONNECT_DELAY_MAX = 5.0
 
 
 class _C4DirectorNamespace(socketio.AsyncClientNamespace):  # type: ignore[misc]
@@ -137,6 +141,7 @@ class C4Websocket:
 
         self._item_callbacks: dict[int, list[Callable[..., Any]]] = dict()
         self._sio: socketio.AsyncClient | None = None
+        self._reconnect_task: asyncio.Task[None] | None = None
 
     @property
     def item_callbacks(self) -> MappingProxyType[int, list[Callable[..., Any]]]:
@@ -205,39 +210,90 @@ class C4Websocket:
         """
         # Disconnect previous sio object
         await self.sio_disconnect()
+        await self._open(director_bearer_token)
 
+    async def _open(self, director_bearer_token: str) -> None:
+        """Connects using a new socket.io client and session. If the connection
+        is lost later, `_reconnect` does the same again.
+        """
+        # engineio closes the session it is given, so give it one that only
+        # borrows the caller's connector.
         if self.session is not None:
-            # Create a new session using the caller's connector so engineio
-            # can safely close it in _reset() without affecting the caller's
-            # session.  Setting ssl_verify=True prevents engineio from
-            # creating its own no-verify SSLContext, allowing the
-            # connector's SSL configuration to take effect.
             http_session = aiohttp.ClientSession(
                 connector=self.session.connector, connector_owner=False
             )
-            self._sio = socketio.AsyncClient(ssl_verify=True, http_session=http_session)
         else:
-            self._sio = socketio.AsyncClient(ssl_verify=False)
-        self._sio.register_namespace(
+            http_session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(ssl=False)
+            )
+        # ssl_verify=True makes engineio use the connector's SSL configuration
+        # instead of creating an SSLContext in the event loop. socket.io's own
+        # reconnection is off because it would replace our session with one that
+        # rejects the Director's self-signed certificate.
+        sio = socketio.AsyncClient(
+            reconnection=False, ssl_verify=True, http_session=http_session
+        )
+
+        async def on_disconnect() -> None:
+            try:
+                if self.disconnect_callback is not None:
+                    await self.disconnect_callback()
+            finally:
+                # Reconnect only once the callback is done, so that it can't
+                # overlap with connect_callback. sio_disconnect() clears
+                # self._sio, so this is only true if the connection was lost.
+                if self._sio is sio:
+                    self._reconnect_task = asyncio.create_task(
+                        self._reconnect(director_bearer_token)
+                    )
+
+        sio.register_namespace(
             _C4DirectorNamespace(
                 token=director_bearer_token,
                 url=self.base_url,
                 callback=self._callback,
                 session=self.session,
                 connect_callback=self.connect_callback,
-                disconnect_callback=self.disconnect_callback,
+                disconnect_callback=on_disconnect,
             )
         )
-        await self._sio.connect(
-            self.wss_url,
-            transports=["websocket"],
-            headers={"JWT": director_bearer_token},
-        )
+        self._sio = sio
+        try:
+            await sio.connect(
+                self.wss_url,
+                transports=["websocket"],
+                headers={"JWT": director_bearer_token},
+            )
+        except BaseException:
+            if self._sio is sio:
+                self._sio = None
+            await http_session.close()
+            raise
+        if self._sio is not sio:  # Disconnected while connecting
+            await sio.disconnect()
+
+    async def _reconnect(self, director_bearer_token: str) -> None:
+        """Retries until connected. Cancelled by sio_disconnect()."""
+        delay = _RECONNECT_DELAY
+        while True:
+            await asyncio.sleep(delay * random.uniform(0.5, 1.5))
+            try:
+                await self._open(director_bearer_token)
+                return
+            except Exception as exc:
+                _LOGGER.debug("Reconnecting to Control4 Director failed: %s", exc)
+            delay = min(delay * 2, _RECONNECT_DELAY_MAX)
 
     async def sio_disconnect(self) -> None:
-        """Disconnects the WebSockets connection, if it has been created."""
-        if isinstance(self._sio, socketio.AsyncClient):
-            await self._sio.disconnect()
+        """Disconnects the WebSockets connection, if it has been created, and
+        stops any attempts to reconnect.
+        """
+        task, self._reconnect_task = self._reconnect_task, None
+        if task is not None:
+            task.cancel()
+        sio, self._sio = self._sio, None
+        if sio is not None:
+            await sio.disconnect()
 
     async def _callback(self, message: Any) -> None:
         if "status" in message:
