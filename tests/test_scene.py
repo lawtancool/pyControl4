@@ -260,6 +260,32 @@ async def test_orphan_toggle_companion_is_kept(director):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("include_toggle_companions", "expected_ids"),
+    [(False, [4, 18]), (True, [4, 18, 19])],
+)
+async def test_scene_missing_name_or_id(
+    director, include_toggle_companions, expected_ids
+):
+    """A scene without an id is left out, since it can't be controlled. A
+    scene that only lacks a name is kept."""
+    scenes = [
+        {"scene_id": 4, "is_active": False},
+        {"name": "No id", "is_active": False},
+        _scene(18, "Office mellow"),
+        _scene(19, "Office mellow (Toggle)"),
+    ]
+    agent = C4AdvancedLighting(director, AGENT_ITEM_ID)
+    with patch.object(
+        director, "send_get_request", new=AsyncMock(return_value=json.dumps(scenes))
+    ):
+        result = await agent.get_scenes(
+            include_toggle_companions=include_toggle_companions
+        )
+    assert [s["scene_id"] for s in result] == expected_ids
+
+
+@pytest.mark.asyncio
 async def test_find_advanced_lighting_agent(director):
     """The agent is found by its proxy, whatever its item id is."""
     with patch.object(

@@ -61,7 +61,8 @@ for scene in asyncio.run(advanced_lighting.get_scenes()):
     print(scene["scene_id"], scene["name"])
 
 """Toggle a lighting scene between activated and deactivated"""
-asyncio.run(advanced_lighting.toggle_scene(18))
+scene_id = ...  # Replace with one of the ids printed above
+asyncio.run(advanced_lighting.toggle_scene(scene_id))
 ```
 
 ## Contributing

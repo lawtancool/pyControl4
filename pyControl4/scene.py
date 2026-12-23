@@ -47,16 +47,20 @@ def _toggle_companion_ids(scenes: list[dict[str, Any]]) -> set[int]:
     scene the agent did not report. Erring this way leaves an extra scene in
     the list rather than hiding a real one.
     """
+    names_and_ids: list[tuple[str, int]] = [
+        (scene["name"], scene["scene_id"])
+        for scene in scenes
+        if scene.get("name") is not None
+    ]
     ids_by_name: dict[str, set[int]] = {}
-    for scene in scenes:
-        ids_by_name.setdefault(scene["name"], set()).add(scene["scene_id"])
+    for name, scene_id in names_and_ids:
+        ids_by_name.setdefault(name, set()).add(scene_id)
 
     return {
-        scene["scene_id"]
-        for scene in scenes
-        if scene["name"].endswith(TOGGLE_NAME_SUFFIX)
-        and scene["scene_id"] - 1
-        in ids_by_name.get(scene["name"][: -len(TOGGLE_NAME_SUFFIX)], ())
+        scene_id
+        for name, scene_id in names_and_ids
+        if name.endswith(TOGGLE_NAME_SUFFIX)
+        and scene_id - 1 in ids_by_name.get(name[: -len(TOGGLE_NAME_SUFFIX)], ())
     }
 
 
@@ -109,19 +113,23 @@ class C4AdvancedLighting:
     ) -> list[dict[str, Any]]:
         """Returns a list of the system's Advanced Lighting Scenes.
 
-        Each scene has at least the keys `scene_id` (int), `name` (str) and
+        Each scene has the key `scene_id` (int), and normally `name` (str) and
         `is_active` (bool). Systems may also report `ramp_capable`, `full_on`,
         `full_off`, `user_defined` and `lock_loads`.
+
+        Scenes without a `scene_id` are left out, since they can't be
+        controlled. Scenes without a `name` are kept.
 
         Generated `<name> (Toggle)` companion scenes are left out, since they
         duplicate the state of the scene they toggle.
 
         Parameters:
-            `include_toggle_companions` - (bool) Return every scene the agent
-                                          reports, companions included
+            `include_toggle_companions` - (bool) Return companion scenes as well
         """
         data = await self.director.send_get_request(ADVANCED_LIGHTING_URI)
-        scenes: list[dict[str, Any]] = json.loads(data)
+        scenes: list[dict[str, Any]] = [
+            scene for scene in json.loads(data) if scene.get("scene_id") is not None
+        ]
         if include_toggle_companions:
             return scenes
         companion_ids = _toggle_companion_ids(scenes)

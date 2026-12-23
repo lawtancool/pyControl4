@@ -3,6 +3,7 @@ xmltodict
 python-socketio-v4
 websocket-client
 pdoc3
+markdown<3.10.3  # Newer versions break the section headings that pdoc3 generates
 pytest-asyncio
 mypy
 types-xmltodict
