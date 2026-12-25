@@ -14,6 +14,7 @@ class C4Exception(Exception):
     """Base error for pyControl4."""
 
     def __init__(self, message: str) -> None:
+        super().__init__(message)
         self.message = message
 
 
@@ -42,7 +43,30 @@ class InvalidCategory(C4Exception):
 
 class C4CorruptResponse(C4Exception):
     """Raised when a response from the Control4 API cannot be parsed
-    as JSON or XML."""
+    as JSON or XML.
+
+    The message names the format and the parser error, followed by the start
+    of the unparsable text. The text can be a whole HTML page from a proxy or
+    a controller that is still starting, and callers log the message, so only
+    the first `RESPONSE_PREVIEW_LENGTH` characters go in it. The full text is
+    in `response_text`.
+    """
+
+    def __init__(self, message: str, response_text: str | None = None) -> None:
+        super().__init__(message)
+        self.response_text = response_text
+
+
+# How much of an unparsable response goes in a C4CorruptResponse message
+RESPONSE_PREVIEW_LENGTH = 200
+
+
+def _response_preview(response_text: str) -> str:
+    """Return the start of `response_text`, noting how much was left out."""
+    if len(response_text) <= RESPONSE_PREVIEW_LENGTH:
+        return response_text
+    omitted = len(response_text) - RESPONSE_PREVIEW_LENGTH
+    return f"{response_text[:RESPONSE_PREVIEW_LENGTH]}…({omitted} more characters)"
 
 
 ERROR_CODES = {"401": Unauthorized, "404": NotFound}
@@ -171,7 +195,9 @@ def check_response_for_error(response_text: str) -> None:
             dictionary = xmltodict.parse(response_text)
     except (json.JSONDecodeError, ExpatError) as err:
         raise C4CorruptResponse(
-            f"Could not parse {response_format} response ({err}): {response_text}"
+            f"Could not parse {response_format} response ({err}): "
+            f"{_response_preview(response_text)}",
+            response_text,
         ) from err
 
     error_info = _extract_error_info(dictionary)

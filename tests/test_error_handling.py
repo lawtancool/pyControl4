@@ -12,6 +12,7 @@ from pyControl4.error_handling import (
     C4Exception,
     InvalidCategory,
     NotFound,
+    RESPONSE_PREVIEW_LENGTH,
     Unauthorized,
     check_response_for_error,
 )
@@ -206,7 +207,7 @@ def test_raised_exception_preserves_response_text():
 )
 def test_malformed_response(payload, cause):
     """Unparseable response raises C4CorruptResponse carrying the parser error
-    and the full response text, and can be caught as C4Exception."""
+    and the response text, and can be caught as C4Exception."""
     with pytest.raises(C4Exception) as exc_info:
         check_response_for_error(payload)
     exc = exc_info.value
@@ -214,3 +215,40 @@ def test_malformed_response(payload, cause):
     assert isinstance(exc.__cause__, cause)
     assert str(exc.__cause__) in exc.message
     assert exc.message.endswith(f": {payload}")
+    assert exc.response_text == payload
+    assert str(exc) == exc.message
+    assert exc.args == (exc.message,)
+
+
+def test_malformed_response_body_truncated_in_message():
+    """A large unparseable body, such as an HTML error page, is cut to its
+    first RESPONSE_PREVIEW_LENGTH characters in the message and str(), and is
+    whole in response_text."""
+    body = "<html><body>" + "x" * 5000 + "secret-body</body>"
+    with pytest.raises(C4CorruptResponse) as exc_info:
+        check_response_for_error(body)
+    exc = exc_info.value
+    omitted = len(body) - RESPONSE_PREVIEW_LENGTH
+    assert exc.message.endswith(
+        f": {body[:RESPONSE_PREVIEW_LENGTH]}…({omitted} more characters)"
+    )
+    assert "secret-body" not in exc.message
+    assert "secret-body" not in str(exc)
+    assert "secret-body" not in repr(exc)
+    assert exc.response_text == body
+
+
+def test_malformed_response_at_preview_length_not_truncated():
+    """A body of exactly RESPONSE_PREVIEW_LENGTH characters is shown whole."""
+    body = "<" + "x" * (RESPONSE_PREVIEW_LENGTH - 1)
+    with pytest.raises(C4CorruptResponse) as exc_info:
+        check_response_for_error(body)
+    assert exc_info.value.message.endswith(f": {body}")
+    assert "more characters" not in exc_info.value.message
+
+
+def test_corrupt_response_without_response_text():
+    """C4CorruptResponse can still be raised with only a message."""
+    exc = C4CorruptResponse("Could not parse JSON response")
+    assert str(exc) == "Could not parse JSON response"
+    assert exc.response_text is None
