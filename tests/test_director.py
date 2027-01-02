@@ -3,9 +3,11 @@ and basic request wrappers.
 """
 
 import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+from pyControl4.error_handling import C4CorruptResponse
 
 
 @pytest.mark.asyncio
@@ -194,3 +196,18 @@ async def test_send_command(director, args, expected_params):
         "/api/v1/items/100/commands", "SET_LEVEL", expected_params
     )
     assert result == "{}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [("send_get_request", ()), ("send_post_request", ("ON", {}))],
+)
+async def test_request_checks_http_status(director, method, args):
+    """Requests raise when the response has an HTTP error status."""
+    response = MagicMock(status=502, text=AsyncMock(return_value="{}"))
+    director.session = MagicMock()
+    for request in (director.session.get, director.session.post):
+        request.return_value.__aenter__.return_value = response
+    with pytest.raises(C4CorruptResponse):
+        await getattr(director, method)("/api/v1/items", *args)

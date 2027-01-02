@@ -214,3 +214,23 @@ def test_malformed_response(payload, cause):
     assert isinstance(exc.__cause__, cause)
     assert str(exc.__cause__) in exc.message
     assert exc.message.endswith(f": {payload}")
+
+
+def test_http_error_without_known_error():
+    """A response that parses but has an HTTP error status is an error.
+    This is the page an AWS load balancer sends, which is valid XML."""
+    payload = (
+        "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n"
+        "<center><h1>502 Bad Gateway</h1></center>\r\n</body>\r\n</html>"
+    )
+    with pytest.raises(C4CorruptResponse) as exc_info:
+        check_response_for_error(payload, 502)
+    assert exc_info.value.message == f"Unexpected HTTP 502 response: {payload}"
+
+
+def test_known_error_takes_priority_over_http_status():
+    """An error Control4 describes keeps its own exception."""
+    with pytest.raises(BadToken):
+        check_response_for_error(
+            '{"error": "Unauthorized", "details": "Expired or invalid token"}', 401
+        )

@@ -42,7 +42,7 @@ class InvalidCategory(C4Exception):
 
 class C4CorruptResponse(C4Exception):
     """Raised when a response from the Control4 API cannot be parsed
-    as JSON or XML."""
+    as JSON or XML, or has an HTTP error status without a recognized error."""
 
 
 ERROR_CODES = {"401": Unauthorized, "404": NotFound}
@@ -156,11 +156,13 @@ def _raise_error(error_info: dict[str, Any], response_text: str) -> None:
     raise C4Exception(response_text)
 
 
-def check_response_for_error(response_text: str) -> None:
+def check_response_for_error(response_text: str, status: int = 200) -> None:
     """Checks a string response from the Control4 API for error codes.
 
     Parameters:
         `response_text` - JSON or XML response from Control4, as a string.
+
+        `status` - The HTTP status code of the response.
     """
     response_format = _check_response_format(response_text)
 
@@ -177,3 +179,6 @@ def check_response_for_error(response_text: str) -> None:
     error_info = _extract_error_info(dictionary)
     if error_info:
         _raise_error(error_info, response_text)
+
+    if status >= 400:
+        raise C4CorruptResponse(f"Unexpected HTTP {status} response: {response_text}")

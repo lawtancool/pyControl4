@@ -118,7 +118,7 @@ class C4Account:
                     AUTHENTICATION_ENDPOINT, json=data_dict
                 ) as resp:
                     text = await resp.text()
-                    check_response_for_error(text)
+                    check_response_for_error(text, resp.status)
                     return text
 
     async def _send_account_get_request(self, uri: str) -> str:
@@ -142,7 +142,7 @@ class C4Account:
             async with asyncio.timeout(10):
                 async with session.get(uri, headers=headers) as resp:
                     text = await resp.text()
-                    check_response_for_error(text)
+                    check_response_for_error(text, resp.status)
                     return text
 
     async def _send_controller_auth_request(self, controller_common_name: str) -> str:
@@ -176,7 +176,7 @@ class C4Account:
                     json=data_dict,
                 ) as resp:
                     text = await resp.text()
-                    check_response_for_error(text)
+                    check_response_for_error(text, resp.status)
                     return text
 
     async def get_account_bearer_token(self) -> str:
@@ -343,7 +343,7 @@ class C4Account:
             async with asyncio.timeout(10):
                 async with session.post(url, json=data_dict) as resp:
                     text = await resp.text()
-                    check_response_for_error(text)
+                    check_response_for_error(text, resp.status)
                     return text
 
     async def get_director_bearer_token_local(
